@@ -164,12 +164,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         localBridgeEnabled = cfg.localBridgeEnabled,
                     )
                 }
-                localBridgeServer.updateToken(token)
-                if (cfg.localBridgeEnabled) {
-                    localBridgeServer.start(token)
-                } else {
-                    localBridgeServer.stop()
-                }
+                localBridgeServer.stop()
             }
         }
         viewModelScope.launch {
