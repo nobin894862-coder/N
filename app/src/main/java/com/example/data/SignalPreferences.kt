@@ -2,7 +2,10 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.Broker
@@ -19,6 +22,10 @@ data class SavedUserConfig(
     val bridgeUrl: String = "",
     val bridgeToken: String = "",
     val localBridgeEnabled: Boolean = false,
+    val accountBalance: Double = 100.0,
+    val riskPct: Double = 2.0,
+    val minPayoutPct: Int = 80,
+    val cooldownUntilMs: Long = 0L,
 )
 
 class SignalPreferences(private val context: Context) {
@@ -27,6 +34,10 @@ class SignalPreferences(private val context: Context) {
     private val keyBridgeUrl = stringPreferencesKey("quotex_bridge_url")
     private val keyBridgeToken = stringPreferencesKey("quotex_bridge_token")
     private val keyLocalBridgeEnabled = booleanPreferencesKey("local_bridge_enabled")
+    private val keyAccountBalance = doublePreferencesKey("account_balance")
+    private val keyRiskPct = doublePreferencesKey("risk_pct")
+    private val keyMinPayoutPct = intPreferencesKey("min_payout_pct")
+    private val keyCooldownUntilMs = longPreferencesKey("cooldown_until_ms")
 
     val configFlow: Flow<SavedUserConfig> = context.signalPulsePrefs.data.map { p ->
         val broker = runCatching { Broker.valueOf(p[keyBroker] ?: Broker.QUOTEX.name) }.getOrDefault(Broker.QUOTEX)
@@ -38,6 +49,10 @@ class SignalPreferences(private val context: Context) {
             bridgeUrl = p[keyBridgeUrl].orEmpty(),
             bridgeToken = savedToken,
             localBridgeEnabled = p[keyLocalBridgeEnabled] ?: false,
+            accountBalance = (p[keyAccountBalance] ?: 100.0).coerceAtLeast(1.0),
+            riskPct = (p[keyRiskPct] ?: 2.0).coerceIn(0.5, 5.0),
+            minPayoutPct = (p[keyMinPayoutPct] ?: 80).coerceIn(60, 95),
+            cooldownUntilMs = p[keyCooldownUntilMs] ?: 0L,
         )
     }
 
@@ -72,6 +87,20 @@ class SignalPreferences(private val context: Context) {
         context.signalPulsePrefs.edit {
             it[keyBridgeUrl] = url.trim()
             it[keyBridgeToken] = token.trim()
+        }
+    }
+
+    suspend fun saveRiskProfile(balance: Double, riskPct: Double, minPayoutPct: Int) {
+        context.signalPulsePrefs.edit {
+            it[keyAccountBalance] = balance.coerceAtLeast(1.0)
+            it[keyRiskPct] = riskPct.coerceIn(0.5, 5.0)
+            it[keyMinPayoutPct] = minPayoutPct.coerceIn(60, 95)
+        }
+    }
+
+    suspend fun saveCooldownUntil(epochMs: Long) {
+        context.signalPulsePrefs.edit {
+            it[keyCooldownUntilMs] = epochMs
         }
     }
 }

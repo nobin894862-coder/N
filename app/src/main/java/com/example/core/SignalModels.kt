@@ -310,6 +310,7 @@ data class MarketAnalysisReport(
     val technicals: TechnicalSummary,
     val playbook: ProPlaybookReport,
     val gemini: GeminiVerification,
+    val backtest: DynamicBacktestReport? = null,
     val timestampMs: Long = System.currentTimeMillis(),
 )
 

@@ -18,13 +18,16 @@ object MarketAnalysisCoordinator {
         votes: List<StrategyVoteItem>,
         technicals: TechnicalSummary,
         playbook: ProPlaybookReport? = null,
+        categoryWeights: Map<StrategyCategory, Double> = emptyMap(),
     ): LocalDecision {
         val buyCount = votes.count { it.direction == SignalDirection.CALL_BUY }
         val sellCount = votes.count { it.direction == SignalDirection.PUT_SELL }
         val neutralCount = votes.count { it.direction == SignalDirection.WAIT_HOLD }
 
-        val buyScore = votes.filter { it.direction == SignalDirection.CALL_BUY }.sumOf { it.confidence }
-        val sellScore = votes.filter { it.direction == SignalDirection.PUT_SELL }.sumOf { it.confidence }
+        val buyScore = votes.filter { it.direction == SignalDirection.CALL_BUY }
+            .sumOf { it.confidence * (categoryWeights[it.category] ?: 1.0) }
+        val sellScore = votes.filter { it.direction == SignalDirection.PUT_SELL }
+            .sumOf { it.confidence * (categoryWeights[it.category] ?: 1.0) }
         val activeTotal = (buyScore + sellScore).coerceAtLeast(1.0)
         val dominance = abs(buyScore - sellScore) / activeTotal
 
@@ -93,6 +96,7 @@ object MarketAnalysisCoordinator {
         playbook: ProPlaybookReport,
         local: LocalDecision,
         gemini: GeminiVerification,
+        backtest: DynamicBacktestReport? = null,
     ): MarketAnalysisReport {
         val rawFinalDirection: SignalDirection
         val rawFinalAccuracy: Int
@@ -280,6 +284,7 @@ object MarketAnalysisCoordinator {
             technicals = technicals,
             playbook = playbook,
             gemini = gemini,
+            backtest = backtest,
         )
     }
 }

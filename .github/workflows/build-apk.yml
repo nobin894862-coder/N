@@ -83,6 +83,17 @@ jobs:
             echo "GOOGLE_SERVICES_JSON_BASE64 secret not set; building with offline OCR + local 30-strategy engine."
           fi
 
+      - name: Configure optional Twelve Data real-time feed key
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+        run: |
+          if [ -n "$TWELVE_DATA_API_KEY" ]; then
+            echo "TWELVE_DATA_API_KEY=$TWELVE_DATA_API_KEY" > .env
+            echo "Configured Twelve Data API key from GitHub Secret."
+          else
+            echo "TWELVE_DATA_API_KEY secret not set; using free Coinbase/Binance/Yahoo feeds."
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f ./gradlew ]; then

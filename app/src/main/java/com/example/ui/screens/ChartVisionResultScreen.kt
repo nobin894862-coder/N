@@ -74,6 +74,7 @@ import com.example.core.SignalDirection
 import com.example.core.VisionAnalysisReport
 import com.example.core.formatPrice
 import com.example.ui.components.AccuracyArcGauge
+import com.example.ui.components.DynamicBacktestCard
 import com.example.ui.components.PreTradeChecklistCard
 import com.example.ui.components.SignalDirectionBadge
 import com.example.ui.components.StrategyVoteBar
@@ -283,27 +284,40 @@ fun ChartVisionResultScreen(
                                 }
                             }
 
-                            if (report.visualStatsBn.isNotBlank()) {
-                                Row(
+                            if (report.visualStatsBn.isNotBlank() || report.wickSummaryBn.isNotBlank()) {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(BullionGold, CircleShape),
-                                    )
-                                    Text(
-                                        text = report.visualStatsBn,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = MonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        color = TextSecondary,
-                                    )
+                                    if (report.visualStatsBn.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .background(BullionGold, CircleShape),
+                                            )
+                                            Text(
+                                                text = report.visualStatsBn,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = TextSecondary,
+                                            )
+                                        }
+                                    }
+                                    if (report.wickSummaryBn.isNotBlank()) {
+                                        Text(
+                                            text = "উইক ও Doji স্ক্যান: ${report.wickSummaryBn}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = CyanAiBright,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -434,6 +448,82 @@ fun ChartVisionResultScreen(
                                 color = TextPrimary,
                                 lineHeight = 22.sp,
                             )
+                        }
+                    }
+                }
+
+                // Dual-Timeframe Alignment Card (when M5/M15 screenshot was provided)
+                if (report.mtfAlignmentTitleBn.isNotBlank()) {
+                    item(key = "vision_mtf_align") {
+                        val mtfColor = if (report.mtfAligned) EmeraldBright else AmberHold
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = mtfColor.copy(alpha = 0.10f),
+                            border = BorderStroke(1.2.dp, mtfColor.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth().testTag("vision_mtf_align_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = report.mtfAlignmentTitleBn,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = mtfColor,
+                                )
+                                Text(
+                                    text = report.mtfAlignmentDetailBn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Session, News & Money-Management Guard Summary
+                val sg = report.sessionGuard
+                val mg = report.moneyGuard
+                if (sg != null || mg != null) {
+                    item(key = "vision_guards_summary") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = ObsidianSurface,
+                            border = BorderStroke(1.dp, ObsidianOutline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (sg != null) {
+                                    Text(
+                                        text = "সেশন: ${sg.sessionNameBn} (${sg.bdtTimeLabel})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = if (sg.isNewsRiskWindow) CrimsonBright else CyanAiBright,
+                                    )
+                                    Text(
+                                        text = sg.newsWarningBn ?: sg.noteBn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (sg.isNewsRiskWindow) CrimsonBright else TextSecondary,
+                                    )
+                                }
+                                if (mg != null) {
+                                    if (sg != null) HorizontalDivider(color = ObsidianOutline)
+                                    Text(
+                                        text = mg.summaryBn,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                        color = EmeraldBright,
+                                    )
+                                    if (mg.warningBn != null) {
+                                        Text(
+                                            text = mg.warningBn,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = CrimsonBright,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -587,9 +677,15 @@ fun ChartVisionResultScreen(
                     }
                 }
 
-                // Expandable 30-Strategy Breakdown
+                // Dynamic Backtest & Expandable 30-Strategy Breakdown
                 val quant = report.calibratedQuantReport
                 if (quant != null) {
+                    val bt = quant.backtest
+                    if (bt != null) {
+                        item(key = "vision_dynamic_backtest") {
+                            DynamicBacktestCard(backtest = bt)
+                        }
+                    }
                     item(key = "vision_quant_breakdown") {
                         ExpandableQuantBreakdownCard(
                             quant = quant,

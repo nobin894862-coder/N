@@ -271,6 +271,13 @@ private fun SignalPulseApp(
                                     onToggleChecklist = viewModel::toggleChecklistItem,
                                     onResetChecklist = viewModel::resetChecklist,
                                     onOpenFullVisionResult = viewModel::openFullVisionResult,
+                                    onPickM5ScreenshotUri = viewModel::onSecondaryM5ScreenshotSelected,
+                                    onClearM5Image = viewModel::clearSecondaryM5Image,
+                                    onEditScanCropMode = viewModel::updateScanCropMode,
+                                    onEditScanPayout = viewModel::updateScanPayout,
+                                    onSaveRiskProfile = viewModel::saveRiskProfile,
+                                    onStartCooldown = { viewModel.startCooldown(15) },
+                                    onClearCooldown = viewModel::clearCooldown,
                                 )
                                 AnalyzeStage.RUNNING -> AnalyzeRunningScreen(state = state)
                                 AnalyzeStage.RESULTS -> AnalysisResultScreen(

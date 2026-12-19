@@ -37,6 +37,9 @@ class MultiMarketFeedClient(
         .readTimeout(11, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val twelveData = TwelveDataFeedClient(httpClient)
+
+    fun isTwelveDataActive(): Boolean = twelveData.isConfigured()
     suspend fun testBridge(url: String, token: String): Result<Pair<Double, Long>> = withContext(Dispatchers.IO) {
         if (url.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Bridge URL খালি আছে।"))
@@ -126,10 +129,25 @@ class MultiMarketFeedClient(
                 } else null
             }
 
+            val twelveSpotDeferred = async {
+                if (twelveData.isConfigured()) {
+                    val t0 = System.currentTimeMillis()
+                    twelveData.fetchSpotPrice(market)?.let { p ->
+                        LivePriceSourceQuote(
+                            sourceName = "Twelve Data Real-Time",
+                            price = p,
+                            latencyMs = System.currentTimeMillis() - t0,
+                            isOtcProxy = market.isOtc,
+                        )
+                    }
+                } else null
+            }
+
             val primaryRes = primaryDeferred.await()
             val bridgeQuote = bridgeDeferred.await()
             val rawQuotes = listOfNotNull(
                 bridgeQuote,
+                twelveSpotDeferred.await(),
                 coinbaseSpotDeferred.await(),
                 binanceSpotDeferred.await(),
                 goldSpotDeferred.await(),
@@ -210,6 +228,9 @@ class MultiMarketFeedClient(
     }
 
     suspend fun fetchLatestSpotPrice(market: MarketPair): Result<Double> = withContext(Dispatchers.IO) {
+        if (twelveData.isConfigured()) {
+            twelveData.fetchSpotPrice(market)?.let { return@withContext Result.success(it) }
+        }
         if (market.coinbaseProduct != null) {
             fetchCoinbaseSpot(market.coinbaseProduct).onSuccess { return@withContext Result.success(it) }
         }
@@ -238,6 +259,10 @@ class MultiMarketFeedClient(
     }
 
     private fun fetchYahooOrCoinbase(market: MarketPair, timeframe: TimeframeOption): Result<MarketFeedResult> {
+        if (twelveData.isConfigured() && !market.isOtc) {
+            val td = twelveData.fetchCandles(market, timeframe)
+            if (td != null && !isFlatCandleSeries(td.candles)) return Result.success(td)
+        }
         if (market.coinbaseProduct != null) {
             val cb = fetchCoinbaseCandles(market.coinbaseProduct, timeframe)
             if (cb.isSuccess && !isFlatCandleSeries(cb.getOrThrow().candles)) return cb

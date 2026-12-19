@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.Broker
+import com.example.core.ChartCropMode
 import com.example.core.MarketCategory
 import com.example.core.MarketPair
 import com.example.core.TimeframeOption
@@ -76,7 +77,10 @@ import com.example.core.formatPrice
 import com.example.ui.SignalPulseUiState
 import com.example.ui.components.ChartScannerHeroCard
 import com.example.ui.components.ChartVisionResultCard
+import com.example.ui.components.FloatingOverlayLauncherCard
+import com.example.ui.components.MoneyManagementGuardCard
 import com.example.ui.components.PreTradeChecklistCard
+import com.example.ui.components.SessionAndNewsGuardBanner
 import com.example.ui.theme.BullionGold
 import com.example.ui.theme.CrimsonBright
 import com.example.ui.theme.CyanAiBright
@@ -130,6 +134,13 @@ fun AnalyzeConfigureScreen(
     onToggleChecklist: (String) -> Unit,
     onResetChecklist: () -> Unit,
     onOpenFullVisionResult: () -> Unit = {},
+    onPickM5ScreenshotUri: (Uri) -> Unit = {},
+    onClearM5Image: () -> Unit = {},
+    onEditScanCropMode: (ChartCropMode) -> Unit = {},
+    onEditScanPayout: (String) -> Unit = {},
+    onSaveRiskProfile: (Double, Double, Int) -> Unit = { _, _, _ -> },
+    onStartCooldown: () -> Unit = {},
+    onClearCooldown: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -189,7 +200,15 @@ fun AnalyzeConfigureScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 114.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Hero: Screenshot Upload & Live Camera Scanner (OCR + Gemini Vision)
+                // Live UTC/BDT Market Session, Macro News Guard & Feed Status
+                item(key = "session_news_guard") {
+                    SessionAndNewsGuardBanner(
+                        session = state.currentSessionGuard,
+                        twelveDataActive = state.twelveDataActive,
+                    )
+                }
+
+                // Hero: Screenshot Upload (M1 + optional M5) & Live Camera Scanner
                 item(key = "chart_scanner_hero") {
                     ChartScannerHeroCard(
                         scan = state.chartScan,
@@ -201,6 +220,26 @@ fun AnalyzeConfigureScreen(
                         onEditTimeframe = onEditScanTimeframe,
                         onRunVisionAnalysis = onRunVisionAnalysis,
                         onPermissionDenied = onShowToast,
+                        onPickM5ScreenshotUri = onPickM5ScreenshotUri,
+                        onClearM5Image = onClearM5Image,
+                        onEditCropMode = onEditScanCropMode,
+                        onEditPayout = onEditScanPayout,
+                    )
+                }
+
+                // One-Tap Floating Overlay Live Scanner (over Quotex/OTC charts)
+                item(key = "floating_overlay_launcher") {
+                    FloatingOverlayLauncherCard(onToast = onShowToast)
+                }
+
+                // Money Management, Payout Block & Loss-Streak Cooldown Guard
+                item(key = "money_management_guard") {
+                    MoneyManagementGuardCard(
+                        guard = state.currentMoneyGuard,
+                        lossStreak = state.historyAnalytics.currentLossStreak,
+                        onSaveRiskProfile = onSaveRiskProfile,
+                        onStartCooldown = onStartCooldown,
+                        onClearCooldown = onClearCooldown,
                     )
                 }
 

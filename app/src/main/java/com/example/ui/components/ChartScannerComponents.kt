@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.core.ChartCropMode
 import com.example.core.ChartScanUiState
 import com.example.core.OcrStatus
 import com.example.core.PreTradeChecklistItem
@@ -107,6 +108,10 @@ fun ChartScannerHeroCard(
     onEditTimeframe: (TimeframeOption) -> Unit,
     onRunVisionAnalysis: () -> Unit,
     onPermissionDenied: (String) -> Unit,
+    onPickM5ScreenshotUri: (Uri) -> Unit = {},
+    onClearM5Image: () -> Unit = {},
+    onEditCropMode: (ChartCropMode) -> Unit = {},
+    onEditPayout: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -116,6 +121,12 @@ fun ChartScannerHeroCard(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) onPickScreenshotUri(uri)
+    }
+
+    val m5PhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) onPickM5ScreenshotUri(uri)
     }
 
     // Least-privilege runtime CAMERA permission for scanning another screen
@@ -366,7 +377,7 @@ fun ChartScannerHeroCard(
                                     unfocusedContainerColor = ObsidianBg,
                                 ),
                                 modifier = Modifier
-                                    .weight(1.1f)
+                                    .weight(1.2f)
                                     .testTag("scan_symbol_input"),
                             )
                             OutlinedTextField(
@@ -387,6 +398,121 @@ fun ChartScannerHeroCard(
                                     .weight(1f)
                                     .testTag("scan_price_input"),
                             )
+                            OutlinedTextField(
+                                value = scan.editedPayoutText,
+                                onValueChange = onEditPayout,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                label = { Text("পেআউট%", fontSize = 11.sp) },
+                                placeholder = { Text("87", fontSize = 11.sp) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = CyanAiBright,
+                                    unfocusedBorderColor = ObsidianOutline,
+                                    focusedContainerColor = ObsidianBg,
+                                    unfocusedContainerColor = ObsidianBg,
+                                ),
+                                modifier = Modifier
+                                    .weight(0.75f)
+                                    .testTag("scan_payout_input"),
+                            )
+                        }
+
+                        // Crop ROI Mode Selector (helps fit mobile app vs tight chart vs desktop)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ChartCropMode.entries.forEach { mode ->
+                                val sel = scan.cropMode == mode
+                                FilterChip(
+                                    selected = sel,
+                                    onClick = { onEditCropMode(mode) },
+                                    label = {
+                                        Text(
+                                            text = mode.labelBn,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = ObsidianBg,
+                                        labelColor = TextSecondary,
+                                        selectedContainerColor = BullionGold.copy(alpha = 0.2f),
+                                        selectedLabelColor = BullionGold,
+                                    ),
+                                )
+                            }
+                        }
+
+                        // Optional M5/M15 Dual-Timeframe Screenshot Slot
+                        val higherTfLabel = if (scan.editedTimeframe.minutes >= 5) "M15" else "M5"
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (scan.secondaryM5Bitmap != null) EmeraldBright.copy(alpha = 0.10f) else ObsidianBg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (scan.secondaryM5Bitmap != null) EmeraldBright.copy(alpha = 0.55f) else ObsidianOutline,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (scan.secondaryM5Bitmap != null) Icons.Rounded.CheckCircle else Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = if (scan.secondaryM5Bitmap != null) EmeraldBright else CyanAiBright,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (scan.secondaryM5Bitmap != null) {
+                                            "${scan.secondaryM5Label.ifBlank { "$higherTfLabel ছবি যুক্ত আছে" }} ✓"
+                                        } else {
+                                            "$higherTfLabel স্ক্রিনশট যোগ করুন (ঐচ্ছিক)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (scan.secondaryM5Bitmap != null) EmeraldBright else TextPrimary,
+                                    )
+                                    Text(
+                                        text = "বড় টাইমফ্রেম দিলে ফেকআউট ও বিপরীত ট্রেন্ড ধরা যাবে।",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                                if (scan.secondaryM5Bitmap != null) {
+                                    IconButton(
+                                        onClick = onClearM5Image,
+                                        modifier = Modifier.testTag("clear_m5_image_button"),
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "M5 ছবি সরান", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            m5PhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, CyanAiBright.copy(alpha = 0.7f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(48.dp).testTag("upload_m5_screenshot_button"),
+                                    ) {
+                                        Text(
+                                            text = "+ $higherTfLabel",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = CyanAiBright,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // Timeframe quick selector chips

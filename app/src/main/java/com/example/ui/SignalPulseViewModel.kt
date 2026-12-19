@@ -15,13 +15,18 @@ import com.example.adapters.LocalBridgeSnapshot
 import com.example.adapters.MultiMarketFeedClient
 import com.example.core.ALL_MARKETS
 import com.example.core.Broker
+import com.example.core.ChartCropMode
 import com.example.core.ChartScanUiState
+import com.example.core.DynamicBacktester
 import com.example.core.HistoryAnalytics
 import com.example.core.LivePriceSourceQuote
 import com.example.core.MarketAnalysisCoordinator
 import com.example.core.MarketAnalysisReport
 import com.example.core.MarketCategory
 import com.example.core.MarketPair
+import com.example.core.MarketRiskGuards
+import com.example.core.MarketSessionRiskReport
+import com.example.core.MoneyManagementGuardReport
 import com.example.core.OcrStatus
 import com.example.core.PreTradeChecklistItem
 import com.example.core.ProPlaybookEngine
@@ -91,12 +96,39 @@ data class SignalPulseUiState(
     val nowMs: Long = System.currentTimeMillis(),
     val chartScan: ChartScanUiState = ChartScanUiState(),
     val checklist: List<PreTradeChecklistItem> = defaultPreTradeChecklist(),
+    val accountBalance: Double = 100.0,
+    val riskPct: Double = 2.0,
+    val minPayoutPct: Int = 80,
+    val cooldownUntilMs: Long = 0L,
+    val twelveDataActive: Boolean = false,
 ) {
     val activeReport: MarketAnalysisReport?
         get() = reports.getOrNull(activeReportIndex) ?: reports.firstOrNull()
 
     val historyAnalytics: HistoryAnalytics
         get() = computeHistoryAnalytics(history)
+
+    val currentSessionGuard: MarketSessionRiskReport
+        get() {
+            val isOtc = chartScan.editedSymbol.contains("OTC", ignoreCase = true) ||
+                selectedMarkets.any { it.isOtc }
+            return MarketRiskGuards.evaluateSessionAndNews(isOtc = isOtc, nowMs = nowMs)
+        }
+
+    val currentMoneyGuard: MoneyManagementGuardReport
+        get() {
+            val activePayout = chartScan.editedPayoutText.toIntOrNull()?.takeIf { it in 10..99 }
+                ?: chartScan.ocrData.payoutPct
+            return MarketRiskGuards.evaluateMoneyGuard(
+                balance = accountBalance,
+                riskPct = riskPct,
+                minPayoutPct = minPayoutPct,
+                detectedOrManualPayoutPct = activePayout,
+                lossStreak = historyAnalytics.currentLossStreak,
+                cooldownUntilMs = cooldownUntilMs,
+                nowMs = nowMs,
+            )
+        }
 
     val selectedMarkets: List<MarketPair>
         get() = selectedMarketIds.mapNotNull { id -> ALL_MARKETS.firstOrNull { it.id == id } }
@@ -151,7 +183,12 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val ensuredToken = prefs.ensureLocalToken()
-            _uiState.update { it.copy(bridgeToken = ensuredToken) }
+            _uiState.update {
+                it.copy(
+                    bridgeToken = ensuredToken,
+                    twelveDataActive = feedClient.isTwelveDataActive(),
+                )
+            }
             localBridgeServer.updateToken(ensuredToken)
 
             prefs.configFlow.collect { cfg ->
@@ -163,6 +200,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         bridgeUrl = cfg.bridgeUrl,
                         bridgeToken = token,
                         localBridgeEnabled = cfg.localBridgeEnabled,
+                        accountBalance = cfg.accountBalance,
+                        riskPct = cfg.riskPct,
+                        minPayoutPct = cfg.minPayoutPct,
+                        cooldownUntilMs = cfg.cooldownUntilMs,
                     )
                 }
                 localBridgeServer.stop()
@@ -315,6 +356,76 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(chartScan = it.chartScan.copy(editedTimeframe = tf)) }
     }
 
+    fun updateScanCropMode(mode: ChartCropMode) {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(cropMode = mode)) }
+    }
+
+    fun updateScanPayout(value: String) {
+        val cleaned = value.filter { it.isDigit() }.take(2)
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(editedPayoutText = cleaned)) }
+    }
+
+    fun saveRiskProfile(balance: Double, riskPct: Double, minPayoutPct: Int) {
+        _uiState.update {
+            it.copy(
+                accountBalance = balance.coerceAtLeast(1.0),
+                riskPct = riskPct.coerceIn(0.5, 5.0),
+                minPayoutPct = minPayoutPct.coerceIn(60, 95),
+            )
+        }
+        viewModelScope.launch { prefs.saveRiskProfile(balance, riskPct, minPayoutPct) }
+    }
+
+    fun startCooldown(minutes: Int = 15) {
+        val until = System.currentTimeMillis() + minutes * 60_000L
+        _uiState.update {
+            it.copy(
+                cooldownUntilMs = until,
+                toastMessage = "$minutes মিনিট কুল-ডাউন চালু হয়েছে। মাথা ঠান্ডা রেখে বিরতি নিন।",
+            )
+        }
+        viewModelScope.launch { prefs.saveCooldownUntil(until) }
+    }
+
+    fun clearCooldown() {
+        _uiState.update { it.copy(cooldownUntilMs = 0L) }
+        viewModelScope.launch { prefs.saveCooldownUntil(0L) }
+    }
+
+    fun onSecondaryM5ScreenshotSelected(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val bmp = ChartOcrEngine.decodeScaledBitmap(getApplication(), uri, maxDim = 1280)
+                val higherLabel = if (_uiState.value.chartScan.editedTimeframe.minutes >= 5) "M15 ছবি প্রস্তুত" else "M5 ছবি প্রস্তুত"
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            secondaryM5Bitmap = bmp,
+                            secondaryM5Label = higherLabel,
+                        ),
+                        toastMessage = "$higherLabel — এখন ডুয়াল টাইমফ্রেম বিশ্লেষণ হবে ✓",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Secondary M5 decode failed", e)
+                showToast("M5 ছবি লোড করা যায়নি।")
+            }
+        }
+    }
+
+    fun clearSecondaryM5Image() {
+        _uiState.update {
+            it.copy(
+                chartScan = it.chartScan.copy(
+                    secondaryM5Bitmap = null,
+                    secondaryM5Label = "",
+                ),
+            )
+        }
+    }
+
     fun onScreenshotSelected(uri: Uri) {
         viewModelScope.launch {
             _uiState.update {
@@ -388,6 +499,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         ocrData = ocr,
                         editedSymbol = ocr.detectedSymbol.ifBlank { it.selectedMarkets.firstOrNull()?.symbol.orEmpty() },
                         editedPrice = ocr.detectedPrice,
+                        editedPayoutText = ocr.payoutPct?.toString() ?: it.chartScan.editedPayoutText,
                         editedTimeframe = parsedTf,
                     ),
                 )
@@ -430,13 +542,16 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             try {
-                val visualScan = ChartVisualPixelAnalyzer.analyze(bmp)
+                val visualScan = ChartVisualPixelAnalyzer.analyze(bmp, scan.cropMode)
+                val secondaryM5Scan = scan.secondaryM5Bitmap?.let { m5Bmp ->
+                    ChartVisualPixelAnalyzer.analyze(m5Bmp, scan.cropMode)
+                }
 
                 _uiState.update {
                     it.copy(
                         chartScan = it.chartScan.copy(
-                            analyzeProgressFloat = 0.48f,
-                            analyzeProgressBn = "প্রাইস ও ৩০ স্ট্র্যাটেজি সমন্বয় চলছে…",
+                            analyzeProgressFloat = 0.44f,
+                            analyzeProgressBn = "ডাইনামিক ব্যাকটেস্ট ও ৩০ স্ট্র্যাটেজি সমন্বয় চলছে…",
                         ),
                     )
                 }
@@ -488,9 +603,15 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         } else {
                             raw.candles5m
                         }
+                        val backtest = DynamicBacktester.evaluate(shifted1m)
                         val playbook = ProPlaybookEngine.evaluate(matchedMarket, shifted1m, shifted5m, effectivePrice, hasBridge5s = false)
                         val eval = Strategies30.evaluateAll(shifted1m)
-                        val local = MarketAnalysisCoordinator.calculateLocalDecision(eval.votes, eval.technicals, playbook)
+                        val local = MarketAnalysisCoordinator.calculateLocalDecision(
+                            votes = eval.votes,
+                            technicals = eval.technicals,
+                            playbook = playbook,
+                            categoryWeights = backtest?.categoryWeights.orEmpty(),
+                        )
                         MarketAnalysisCoordinator.blendReport(
                             id = UUID.randomUUID().toString(),
                             broker = snapshot.selectedBroker,
@@ -500,7 +621,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                             dataSourceLabel = if (overridePrice > 0.0) {
                                 "স্ক্রিনশট OCR (${overridePrice.formatPrice(decimals)})"
                             } else {
-                                "লাইভ ফিড (${effectivePrice.formatPrice(decimals)})"
+                                raw.sourceLabel
                             },
                             usedSearchFallback = false,
                             candles = shifted1m,
@@ -521,6 +642,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                             playbook = playbook,
                             local = local,
                             gemini = com.example.core.GeminiVerification(ok = false),
+                            backtest = backtest,
                         )
                     } else null
                 } else null
@@ -528,11 +650,24 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update {
                     it.copy(
                         chartScan = it.chartScan.copy(
-                            analyzeProgressFloat = 0.76f,
-                            analyzeProgressBn = "ভিশন ও চূড়ান্ত রিপোর্ট তৈরি হচ্ছে…",
+                            analyzeProgressFloat = 0.78f,
+                            analyzeProgressBn = "রিস্ক গার্ড ও চূড়ান্ত রিপোর্ট তৈরি হচ্ছে…",
                         ),
                     )
                 }
+
+                val isOtc = (matchedMarket?.isOtc == true) || overrideSym.contains("OTC", ignoreCase = true)
+                val sessionGuard = MarketRiskGuards.evaluateSessionAndNews(isOtc = isOtc)
+                val activePayout = scan.editedPayoutText.toIntOrNull()?.takeIf { it in 10..99 }
+                    ?: scan.ocrData.payoutPct
+                val moneyGuard = MarketRiskGuards.evaluateMoneyGuard(
+                    balance = snapshot.accountBalance,
+                    riskPct = snapshot.riskPct,
+                    minPayoutPct = snapshot.minPayoutPct,
+                    detectedOrManualPayoutPct = activePayout,
+                    lossStreak = snapshot.historyAnalytics.currentLossStreak,
+                    cooldownUntilMs = snapshot.cooldownUntilMs,
+                )
 
                 val resolvedPrice = if (overridePrice > 0.0) {
                     overridePrice
@@ -550,6 +685,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     decimals = decimals,
                     visualScan = visualScan,
                     calibratedQuantReport = calibratedReport,
+                    secondaryM5VisualScan = secondaryM5Scan,
+                    sessionGuard = sessionGuard,
+                    moneyGuard = moneyGuard,
+                    payoutOverridePct = activePayout,
                 )
 
                 _uiState.update {
@@ -944,11 +1083,13 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     delay(400L)
+                    val backtest = DynamicBacktester.evaluate(feed.candles)
                     val evaluation = Strategies30.evaluateAll(feed.candles)
                     val localDecision = MarketAnalysisCoordinator.calculateLocalDecision(
                         votes = evaluation.votes,
                         technicals = evaluation.technicals,
                         playbook = playbook,
+                        categoryWeights = backtest?.categoryWeights.orEmpty(),
                     )
 
                     // Step 4: 4-Agent Gemini AI Council verification
@@ -1005,6 +1146,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         playbook = playbook,
                         local = localDecision,
                         gemini = geminiResult,
+                        backtest = backtest,
                     )
                     builtReports.add(report)
                 }

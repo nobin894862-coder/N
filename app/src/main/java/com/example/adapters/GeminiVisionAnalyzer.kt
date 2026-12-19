@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.core.Broker
 import com.example.core.MarketAnalysisReport
+import com.example.core.MarketSessionRiskReport
+import com.example.core.MoneyManagementGuardReport
 import com.example.core.OcrChartData
 import com.example.core.SignalDirection
 import com.example.core.TimeframeOption
@@ -146,10 +148,20 @@ class GeminiVisionAnalyzer {
         decimals: Int,
         visualScan: VisualCandleScanResult,
         calibratedQuantReport: MarketAnalysisReport?,
+        secondaryM5VisualScan: VisualCandleScanResult? = null,
+        sessionGuard: MarketSessionRiskReport? = null,
+        moneyGuard: MoneyManagementGuardReport? = null,
+        payoutOverridePct: Int? = ocrData.payoutPct,
     ): VisionAnalysisReport {
         val displaySym = overrideSymbol.ifBlank { ocrData.detectedSymbol.ifBlank { "অজানা পেয়ার" } }
+        val dualAlign = ChartVisualPixelAnalyzer.analyzeDualTimeframe(
+            primary = visualScan,
+            higherTf = secondaryM5VisualScan,
+            primaryCode = timeframe.code,
+            higherCode = if (timeframe.minutes >= 5) "M15" else "M5",
+        )
 
-        // Hybrid real on-device pixel candle scan + 30-strategy engine when Firebase isn't bundled in APK
+        // Hybrid real on-device pixel candle scan + 30-strategy + dual-TF + risk guards when Firebase isn't bundled
         if (FirebaseApp.getApps(context).isEmpty()) {
             return buildHybridLocalReport(
                 broker = broker,
@@ -158,10 +170,13 @@ class GeminiVisionAnalyzer {
                 timeframe = timeframe,
                 exactPrice = overridePrice,
                 decimals = decimals,
-                payoutPct = ocrData.payoutPct,
+                payoutPct = payoutOverridePct,
                 visualScan = visualScan,
+                dualAlign = dualAlign,
+                sessionGuard = sessionGuard,
+                moneyGuard = moneyGuard,
                 calibrated = calibratedQuantReport,
-                cloudNoteBn = "ক্লাউড Gemini AI এই APK-তে সংযুক্ত নেই (ঐচ্ছিক)। তবে অন-ডিভাইস ভিশন ক্যান্ডেল স্ক্যান + ৩০ স্ট্র্যাটেজি ইঞ্জিন দিয়ে সম্পূর্ণ বিশ্লেষণ করা হয়েছে।",
+                cloudNoteBn = "ক্লাউড Gemini AI এই APK-তে সংযুক্ত নেই (ঐচ্ছিক)। অন-ডিভাইস উইক/ক্যান্ডেল ভিশন + ডাইনামিক ব্যাকটেস্ট + ৩০ স্ট্র্যাটেজি দিয়ে সম্পূর্ণ বিশ্লেষণ করা হয়েছে।",
             )
         }
 
@@ -205,8 +220,11 @@ class GeminiVisionAnalyzer {
                     timeframe = timeframe,
                     exactPrice = overridePrice,
                     decimals = decimals,
-                    payoutPct = ocrData.payoutPct,
+                    payoutPct = payoutOverridePct,
                     visualScan = visualScan,
+                    dualAlign = dualAlign,
+                    sessionGuard = sessionGuard,
+                    moneyGuard = moneyGuard,
                     calibrated = calibratedQuantReport,
                     cloudNoteBn = "Gemini Vision খালি উত্তর দিয়েছে — তাই অন-ডিভাইস ভিশন ক্যান্ডেল স্ক্যান + ৩০ স্ট্র্যাটেজি রেজাল্ট দেখানো হচ্ছে।",
                 )
@@ -244,6 +262,18 @@ class GeminiVisionAnalyzer {
                 obj.optString("summaryBn", "স্ক্রিনশট ভিশন বিশ্লেষণ সম্পন্ন হয়েছে।")
             }
 
+            val blockedByGuard = moneyGuard?.payoutBlocked == true || moneyGuard?.cooldownActive == true || sessionGuard?.isNewsRiskWindow == true
+            val finalCloudDir = when {
+                blockedByGuard || dualAlign?.overrideToWait == true -> SignalDirection.WAIT_HOLD
+                else -> parsedDir
+            }
+            if (dualAlign != null) {
+                if (dualAlign.aligned) matchedList.add(dualAlign.statusTitleBn)
+                else riskList.add(dualAlign.detailBn)
+            }
+            if (sessionGuard?.newsWarningBn != null) riskList.add(sessionGuard.newsWarningBn)
+            if (moneyGuard?.warningBn != null) riskList.add(moneyGuard.warningBn)
+
             VisionAnalysisReport(
                 id = UUID.randomUUID().toString(),
                 broker = broker,
@@ -252,23 +282,35 @@ class GeminiVisionAnalyzer {
                 timeframe = timeframe,
                 exactPrice = parsedPrice,
                 decimals = decimals,
-                payoutPct = ocrData.payoutPct,
-                direction = parsedDir,
-                confidencePct = safeConf,
-                riskLevel = obj.optString("riskLevel", "MEDIUM").uppercase(),
+                payoutPct = payoutOverridePct,
+                direction = finalCloudDir,
+                confidencePct = if (finalCloudDir == SignalDirection.WAIT_HOLD) minOf(52, safeConf) else (safeConf + (dualAlign?.confidenceAdjustment ?: 0)).coerceIn(50, 92),
+                riskLevel = if (blockedByGuard) "HIGH" else obj.optString("riskLevel", "MEDIUM").uppercase(),
                 candlePatternBn = obj.optString("candlePatternBn", visualScan.candlePatternBn),
                 trendBn = obj.optString("trendBn", visualScan.trendLabelBn),
                 keyZonesBn = obj.optString("keyZonesBn", visualScan.zoneNoteBn),
                 entryAdviceBn = obj.optString("entryAdviceBn", "ক্যান্ডেল ক্লোজ দেখে ১%–৩% রিস্কে এন্ট্রি নিন।"),
                 summaryBn = obj.optString("summaryBn", "স্ক্রিনশট ভিশন অ্যানালাইসিস সম্পন্ন হয়েছে।"),
                 warningsBn = obj.optString("warningsBn", "OTC মার্কেটে হঠাৎ স্পাইকের ঝুঁকি থাকতে পারে।"),
-                whyDecisionTitleBn = whyTitle,
-                whyDecisionBodyBn = whyBody,
-                matchedReasonsBn = matchedList,
-                riskReasonsBn = riskList,
+                whyDecisionTitleBn = when (finalCloudDir) {
+                    SignalDirection.CALL_BUY -> "কেন UP / BUY এন্ট্রি নেব?"
+                    SignalDirection.PUT_SELL -> "কেন DOWN / SELL এন্ট্রি নেব?"
+                    SignalDirection.WAIT_HOLD -> "কেন এখন এন্ট্রি নেব না (NO TRADE)?"
+                },
+                whyDecisionBodyBn = if (blockedByGuard) {
+                    listOfNotNull(moneyGuard?.warningBn, sessionGuard?.newsWarningBn, whyBody).joinToString(" ")
+                } else whyBody,
+                matchedReasonsBn = matchedList.distinct(),
+                riskReasonsBn = riskList.distinct(),
                 visualStatsBn = if (visualScan.hasValidChart) {
                     "সবুজ ${visualScan.greenRatioPct}% · লাল ${visualScan.redRatioPct}% · জোন ${visualScan.zonePositionPct}% · চপ ${visualScan.chopRatioPct}%"
                 } else "",
+                wickSummaryBn = visualScan.wickSummaryBn,
+                mtfAlignmentTitleBn = dualAlign?.statusTitleBn.orEmpty(),
+                mtfAlignmentDetailBn = dualAlign?.detailBn.orEmpty(),
+                mtfAligned = dualAlign?.aligned == true,
+                sessionGuard = sessionGuard,
+                moneyGuard = moneyGuard,
                 modelUsed = modelUsed,
                 usedOcrOnlyFallback = false,
                 calibratedQuantReport = calibratedQuantReport,
@@ -282,8 +324,11 @@ class GeminiVisionAnalyzer {
                 timeframe = timeframe,
                 exactPrice = overridePrice,
                 decimals = decimals,
-                payoutPct = ocrData.payoutPct,
+                payoutPct = payoutOverridePct,
                 visualScan = visualScan,
+                dualAlign = dualAlign,
+                sessionGuard = sessionGuard,
+                moneyGuard = moneyGuard,
                 calibrated = calibratedQuantReport,
                 cloudNoteBn = "Gemini Vision টাইমআউট হয়েছে — অন-ডিভাইস ভিশন ক্যান্ডেল স্ক্যান + ৩০ স্ট্র্যাটেজি রেজাল্ট দেখানো হচ্ছে।",
             )
@@ -298,8 +343,11 @@ class GeminiVisionAnalyzer {
                 timeframe = timeframe,
                 exactPrice = overridePrice,
                 decimals = decimals,
-                payoutPct = ocrData.payoutPct,
+                payoutPct = payoutOverridePct,
                 visualScan = visualScan,
+                dualAlign = dualAlign,
+                sessionGuard = sessionGuard,
+                moneyGuard = moneyGuard,
                 calibrated = calibratedQuantReport,
                 cloudNoteBn = "ক্লাউড AI সংযোগে সমস্যা হয়েছে — অন-ডিভাইস ভিশন ক্যান্ডেল স্ক্যান + ৩০ স্ট্র্যাটেজি দিয়ে ফলাফল দেওয়া হয়েছে।",
             )
@@ -320,6 +368,9 @@ class GeminiVisionAnalyzer {
         decimals: Int,
         payoutPct: Int?,
         visualScan: VisualCandleScanResult,
+        dualAlign: DualFrameAlignmentResult?,
+        sessionGuard: MarketSessionRiskReport?,
+        moneyGuard: MoneyManagementGuardReport?,
         calibrated: MarketAnalysisReport?,
         cloudNoteBn: String,
     ): VisionAnalysisReport {
@@ -329,8 +380,8 @@ class GeminiVisionAnalyzer {
         matched.addAll(visualScan.matchedReasonsBn)
         risks.addAll(visualScan.riskReasonsBn)
 
-        val finalDir: SignalDirection
-        val finalConf: Int
+        var rawDir: SignalDirection
+        var rawConf: Int
         var trendText = visualScan.trendLabelBn
         var patternText = visualScan.candlePatternBn
         var zonesText = visualScan.zoneNoteBn
@@ -344,6 +395,9 @@ class GeminiVisionAnalyzer {
             topAlignedVotes.forEach { v ->
                 matched.add("${v.nameBn}: ${v.reasonBn}")
             }
+            if (calibrated.backtest != null) {
+                matched.add(calibrated.backtest.summaryBn)
+            }
             if (calibrated.playbook.trendsAligned) {
                 matched.add("1m ও 5m ট্রেন্ড একই দিকে aligned (${calibrated.playbook.trend1m.labelBn})")
             } else {
@@ -354,8 +408,7 @@ class GeminiVisionAnalyzer {
             }
             zonesText = "দৃশ্যমান জোন ${visualScan.zonePositionPct}% | S: ${"%.${decimals}f".format(calibrated.technicals.supportLevel)} · R: ${"%.${decimals}f".format(calibrated.technicals.resistanceLevel)}"
 
-            // Fuse pixel visual scan & 30-strategy quantitative vote transparently
-            finalDir = when {
+            rawDir = when {
                 visualScan.hasValidChart && visualScan.direction == calibrated.direction -> calibrated.direction
                 visualScan.hasValidChart && visualScan.direction != SignalDirection.WAIT_HOLD && calibrated.direction == SignalDirection.WAIT_HOLD -> {
                     risks.add("৩০ স্ট্র্যাটেজি নিরপেক্ষ থাকলেও স্ক্রিনশট ক্যান্ডেলে ${visualScan.direction.labelEn} মোমেন্টাম পাওয়া গেছে")
@@ -372,8 +425,8 @@ class GeminiVisionAnalyzer {
                 else -> SignalDirection.WAIT_HOLD
             }
 
-            finalConf = when {
-                finalDir == SignalDirection.WAIT_HOLD -> minOf(52, maxOf(38, (visualScan.confidencePct + calibrated.accuracyPct) / 2)).coerceIn(36, 54)
+            rawConf = when {
+                rawDir == SignalDirection.WAIT_HOLD -> minOf(52, maxOf(38, (visualScan.confidencePct + calibrated.accuracyPct) / 2)).coerceIn(36, 54)
                 visualScan.direction == calibrated.direction -> ((visualScan.confidencePct * 0.45f) + (calibrated.accuracyPct * 0.55f)).toInt().coerceIn(58, 86)
                 else -> ((visualScan.confidencePct + calibrated.accuracyPct) / 2 - 4).coerceIn(52, 72)
             }
@@ -382,13 +435,35 @@ class GeminiVisionAnalyzer {
                 patternText = "ভিজ্যুয়াল ক্যান্ডেল অস্পষ্ট — ৩০ স্ট্র্যাটেজি ভিত্তিক"
             }
         } else {
-            // Screenshot-only mode (no matching Yahoo/FX pair) — driven directly by real pixel scan!
-            finalDir = visualScan.direction
-            finalConf = visualScan.confidencePct
+            rawDir = visualScan.direction
+            rawConf = visualScan.confidencePct
             if (visualScan.hasValidChart) {
                 risks.add("এই পেয়ারটি অনলাইন প্রোক্সিতে ম্যাচ হয়নি — বিশ্লেষণটি সরাসরি আপনার স্ক্রিনশটের ক্যান্ডেল থেকে নেওয়া হয়েছে")
             }
         }
+
+        // Apply M1+M5 dual-frame alignment guard
+        if (dualAlign != null) {
+            if (dualAlign.aligned) matched.add(dualAlign.statusTitleBn)
+            else risks.add(dualAlign.detailBn)
+            if (dualAlign.overrideToWait) {
+                rawDir = SignalDirection.WAIT_HOLD
+                rawConf = minOf(48, rawConf)
+            } else if (rawDir != SignalDirection.WAIT_HOLD) {
+                rawConf = (rawConf + dualAlign.confidenceAdjustment).coerceIn(52, 90)
+            }
+        }
+
+        // Apply Session, News & Money-Management / Payout / Cooldown Guards
+        if (sessionGuard?.newsWarningBn != null) risks.add(0, sessionGuard.newsWarningBn)
+        if (moneyGuard?.warningBn != null) risks.add(0, moneyGuard.warningBn)
+
+        val blockedByGuard = moneyGuard?.payoutBlocked == true ||
+            moneyGuard?.cooldownActive == true ||
+            sessionGuard?.isNewsRiskWindow == true
+
+        val finalDir = if (blockedByGuard) SignalDirection.WAIT_HOLD else rawDir
+        val finalConf = if (blockedByGuard) minOf(46, rawConf) else rawConf
 
         val whyTitle = when (finalDir) {
             SignalDirection.CALL_BUY -> "কেন UP / BUY এন্ট্রি নেব?"
@@ -400,24 +475,26 @@ class GeminiVisionAnalyzer {
             SignalDirection.CALL_BUY -> buildString {
                 append("দৃশ্যমান ক্যান্ডেল ও স্ট্র্যাটেজি বিশ্লেষণে ঊর্ধ্বমুখী (UP/BUY) শক্তি বেশি মিলেছে")
                 if (calibrated != null) append(" (BUY ${calibrated.buyCount} / SELL ${calibrated.sellCount})")
-                append("। ক্যান্ডেল ক্লোজ ও সাপোর্ট ধরে থাকলে ১%–৩% রিস্কে ${timeframe.code} সময়ের BUY সেটআপ বিবেচনা করতে পারেন।")
+                if (dualAlign?.aligned == true) append(" এবং বড় টাইমফ্রেমও একমত")
+                append("। ক্যান্ডেল ক্লোজ ধরে থাকলে প্রস্তাবিত রিস্ক মেনে ${timeframe.code} সময়ের BUY সেটআপ বিবেচনা করতে পারেন।")
             }
             SignalDirection.PUT_SELL -> buildString {
                 append("দৃশ্যমান ক্যান্ডেল ও স্ট্র্যাটেজি বিশ্লেষণে নিম্নমুখী (DOWN/SELL) চাপ বেশি মিলেছে")
                 if (calibrated != null) append(" (SELL ${calibrated.sellCount} / BUY ${calibrated.buyCount})")
-                append("। রেজিস্ট্যান্সের নিচে ক্যান্ডেল ক্লোজ নিশ্চিত হলে ১%–৩% রিস্কে ${timeframe.code} সময়ের SELL সেটআপ বিবেচনা করতে পারেন।")
+                if (dualAlign?.aligned == true) append(" এবং বড় টাইমফ্রেমও একমত")
+                append("। রেজিস্ট্যান্সের নিচে ক্যান্ডেল ক্লোজ নিশ্চিত হলে প্রস্তাবিত রিস্ক মেনে ${timeframe.code} সময়ের SELL সেটআপ বিবেচনা করতে পারেন।")
             }
             SignalDirection.WAIT_HOLD -> buildString {
-                append("এই মুহূর্তে পরিষ্কার ও নিরাপদ কনফার্মেশন পাওয়া যায়নি")
+                append("এই মুহূর্তে নিরাপদ ও শর্তপূরণকারী এন্ট্রি পাওয়া যায়নি")
                 if (risks.isNotEmpty()) append(" — মূল কারণ: ${risks.first()}")
-                append("। জোর করে এন্ট্রি নিলে লসের ঝুঁকি বেশি, তাই পরবর্তী স্পষ্ট ক্যান্ডেল ক্লোজ পর্যন্ত অপেক্ষা করাই প্রফেশনাল সিদ্ধান্ত।")
+                append("। জোর করে এন্ট্রি নিলে লসের ঝুঁকি বেশি, তাই পরিস্থিতি পরিষ্কার না হওয়া পর্যন্ত অপেক্ষা করাই প্রফেশনাল সিদ্ধান্ত।")
             }
         }
 
         val summaryText = when (finalDir) {
-            SignalDirection.CALL_BUY -> "স্ক্রিনশট ভিশন বিশ্লেষণে ${symbol}-এ বুলিশ (UP) কনফার্মেশন পাওয়া গেছে (${matched.size}টি পয়েন্ট মিলেছে)।"
-            SignalDirection.PUT_SELL -> "স্ক্রিনশট ভিশন বিশ্লেষণে ${symbol}-এ বিয়ারিশ (DOWN) কনফার্মেশন পাওয়া গেছে (${matched.size}টি পয়েন্ট মিলেছে)।"
-            SignalDirection.WAIT_HOLD -> "${symbol}-এর চার্টে স্পষ্ট কনফ্লুয়েন্স না থাকায় নিরাপদ সিদ্ধান্ত হলো WAIT / NO TRADE।"
+            SignalDirection.CALL_BUY -> "বিশ্লেষণে ${symbol}-এ বুলিশ (UP) কনফার্মেশন পাওয়া গেছে (${matched.size}টি পয়েন্ট মিলেছে)।"
+            SignalDirection.PUT_SELL -> "বিশ্লেষণে ${symbol}-এ বিয়ারিশ (DOWN) কনফার্মেশন পাওয়া গেছে (${matched.size}টি পয়েন্ট মিলেছে)।"
+            SignalDirection.WAIT_HOLD -> "${symbol}-এর জন্য বর্তমান নিরাপদ সিদ্ধান্ত হলো WAIT / NO TRADE।"
         }
 
         val riskLevel = when {
@@ -441,12 +518,11 @@ class GeminiVisionAnalyzer {
             candlePatternBn = patternText,
             trendBn = trendText,
             keyZonesBn = zonesText,
-            entryAdviceBn = calibrated?.entryPlanBn
-                ?: if (finalDir == SignalDirection.WAIT_HOLD) {
-                    "নতুন স্পষ্ট ট্রেন্ড বা S/R ব্রেকআউট ক্যান্ডেল না দেখা পর্যন্ত এন্ট্রি নেবেন না।"
-                } else {
-                    "বর্তমান ক্যান্ডেল ক্লোজ দেখে ${timeframe.code} এক্সপায়ারিতে ১%–৩% রিস্ক মেনে এন্ট্রি নিন।"
-                },
+            entryAdviceBn = if (finalDir == SignalDirection.WAIT_HOLD) {
+                "নিরাপদ শর্ত (কমপক্ষে ৮০% পেআউট, নিউজমুক্ত সেশন ও স্পষ্ট ক্যান্ডেল) পূরণ না হওয়া পর্যন্ত এন্ট্রি নেবেন না।"
+            } else {
+                moneyGuard?.summaryBn ?: calibrated?.entryPlanBn ?: "বর্তমান ক্যান্ডেল ক্লোজ দেখে ${timeframe.code} এক্সপায়ারিতে ১%–৩% রিস্ক মেনে এন্ট্রি নিন।"
+            },
             summaryBn = summaryText,
             warningsBn = risks.firstOrNull() ?: "OTC মার্কেটে হঠাৎ স্পাইকের ঝুঁকি থাকতে পারে।",
             whyDecisionTitleBn = whyTitle,
@@ -456,7 +532,16 @@ class GeminiVisionAnalyzer {
             visualStatsBn = if (visualScan.hasValidChart) {
                 "সবুজ ${visualScan.greenRatioPct}% · লাল ${visualScan.redRatioPct}% · জোন ${visualScan.zonePositionPct}% · চপ ${visualScan.chopRatioPct}%"
             } else "",
-            modelUsed = if (calibrated != null) "অন-ডিভাইস ভিশন + ৩০ স্ট্র্যাটেজি" else "অন-ডিভাইস ক্যান্ডেল ভিশন",
+            wickSummaryBn = visualScan.wickSummaryBn,
+            mtfAlignmentTitleBn = dualAlign?.statusTitleBn.orEmpty(),
+            mtfAlignmentDetailBn = dualAlign?.detailBn.orEmpty(),
+            mtfAligned = dualAlign?.aligned == true,
+            sessionGuard = sessionGuard,
+            moneyGuard = moneyGuard,
+            modelUsed = buildString {
+                append(if (calibrated != null) "অন-ডিভাইস ভিশন + ৩০ স্ট্র্যাটেজি" else "অন-ডিভাইস উইক ও ক্যান্ডেল ভিশন")
+                if (dualAlign != null) append(" (M1+M5)")
+            },
             usedOcrOnlyFallback = true,
             errorNoteBn = cloudNoteBn,
             calibratedQuantReport = calibrated,

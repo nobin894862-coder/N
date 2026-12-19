@@ -9,6 +9,12 @@ enum class OcrStatus {
     ERROR,
 }
 
+enum class ChartCropMode(val labelBn: String) {
+    FULL_APP("পূর্ণ স্ক্রিনশট"),
+    TIGHT_CHART("চার্ট জুম"),
+    WIDE_DESKTOP("ডেস্কটপ চার্ট"),
+}
+
 data class OcrChartData(
     val detectedSymbol: String = "",
     val matchedMarketId: String? = null,
@@ -43,6 +49,12 @@ data class VisionAnalysisReport(
     val matchedReasonsBn: List<String> = emptyList(),
     val riskReasonsBn: List<String> = emptyList(),
     val visualStatsBn: String = "",
+    val wickSummaryBn: String = "",
+    val mtfAlignmentTitleBn: String = "",
+    val mtfAlignmentDetailBn: String = "",
+    val mtfAligned: Boolean = false,
+    val sessionGuard: MarketSessionRiskReport? = null,
+    val moneyGuard: MoneyManagementGuardReport? = null,
     val modelUsed: String,
     val usedOcrOnlyFallback: Boolean,
     val errorNoteBn: String? = null,
@@ -52,12 +64,16 @@ data class VisionAnalysisReport(
 
 data class ChartScanUiState(
     val previewBitmap: Bitmap? = null,
+    val secondaryM5Bitmap: Bitmap? = null,
+    val secondaryM5Label: String = "",
+    val cropMode: ChartCropMode = ChartCropMode.FULL_APP,
     val sourceLabel: String = "",
     val ocrStatus: OcrStatus = OcrStatus.IDLE,
     val ocrErrorBn: String? = null,
     val ocrData: OcrChartData = OcrChartData(),
     val editedSymbol: String = "",
     val editedPrice: String = "",
+    val editedPayoutText: String = "",
     val editedTimeframe: TimeframeOption = TimeframeOption.M1,
     val isAnalyzing: Boolean = false,
     val analyzeProgressFloat: Float = 0f,

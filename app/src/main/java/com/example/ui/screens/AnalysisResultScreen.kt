@@ -61,11 +61,13 @@ import com.example.core.formatPrice
 import com.example.ui.SignalPulseUiState
 import com.example.ui.components.AccuracyArcGauge
 import com.example.ui.components.BiasCrossCheckCard
+import com.example.ui.components.DynamicBacktestCard
 import com.example.ui.components.FourAgentCouncilCard
 import com.example.ui.components.MarketChartOverlayCard
 import com.example.ui.components.MultiSourceLivePriceCard
 import com.example.ui.components.PreTradeChecklistCard
 import com.example.ui.components.ProPlaybookCard
+import com.example.ui.components.SessionAndNewsGuardBanner
 import com.example.ui.components.SignalDirectionBadge
 import com.example.ui.components.SmallPill
 import com.example.ui.components.StrategyVoteBar
@@ -326,6 +328,20 @@ fun AnalysisResultScreen(
                 // 6. 4-AGENT GEMINI AI COUNCIL
                 item {
                     FourAgentCouncilCard(report = report)
+                }
+
+                // 6B. SESSION / NEWS RISK & DYNAMIC BACKTEST AUTO-WEIGHTING
+                item {
+                    SessionAndNewsGuardBanner(
+                        session = state.currentSessionGuard,
+                        twelveDataActive = state.twelveDataActive,
+                    )
+                }
+                val bt = report.backtest
+                if (bt != null) {
+                    item {
+                        DynamicBacktestCard(backtest = bt)
+                    }
                 }
 
                 // 7. TECHNICAL SNAPSHOT
