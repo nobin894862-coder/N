@@ -20,6 +20,15 @@ android {
     versionName = "6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val googleServicesFile = file("google-services.json")
+    val hasGoogleOAuthClient = runCatching {
+      googleServicesFile.exists() &&
+        Regex("\"client_type\"\\s*:\\s*3").containsMatchIn(googleServicesFile.readText())
+    }.getOrDefault(false)
+    if (!hasGoogleOAuthClient) {
+      resValue("string", "default_web_client_id", "")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -62,6 +71,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

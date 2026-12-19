@@ -83,6 +83,9 @@ fun attemptAutoSignIn(
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
+        ""
+    }
+    if (clientId.isBlank()) {
         onUnauthenticated()
         return
     }
@@ -132,7 +135,10 @@ fun onGoogleSignInClicked(
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
-        onAuthError("Google Sign-In কনফিগারেশন অনুপস্থিত (default_web_client_id)।")
+        ""
+    }
+    if (clientId.isBlank()) {
+        onAuthError("এই APK-তে Google Sign-In কনফিগ (GOOGLE_SERVICES_JSON_BASE64) যুক্ত নেই।")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
