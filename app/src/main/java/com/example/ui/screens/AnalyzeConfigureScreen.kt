@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,12 +43,14 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -127,6 +130,8 @@ fun AnalyzeConfigureScreen(
     onQueryChange: (String) -> Unit,
     onManualPriceChange: (String) -> Unit,
     onToggleMarket: (String) -> Unit,
+    onRemoveMarket: (String) -> Unit,
+    onKeepSingleMarket: (String) -> Unit,
     onStartAnalysis: () -> Unit,
     onTestBridge: (String, String) -> Unit,
     onClearBridgeTest: () -> Unit,
@@ -198,7 +203,7 @@ fun AnalyzeConfigureScreen(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Live In-Phone Bridge Status Banner
                 if (state.localBridge.running || state.localBridge.lastError != null) {
@@ -394,7 +399,89 @@ fun AnalyzeConfigureScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
+
+                    // Selected markets bar (always visible across all category tabs!)
+                    val selectedList = state.selectedMarkets
+                    if (selectedList.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "সিলেক্টেড (${selectedList.size}/3) — নতুন ট্যাপে পুরনোটি বদলাবে",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                                if (selectedList.size > 1) {
+                                    TextButton(
+                                        onClick = { onKeepSingleMarket(selectedList.last().id) },
+                                        modifier = Modifier.testTag("keep_last_market_button"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "শুধু ${selectedList.last().symbol}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = BullionGold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                selectedList.forEach { m ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = BullionGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, BullionGold.copy(alpha = 0.75f)),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                if (selectedList.size > 1) onRemoveMarket(m.id)
+                                                else onKeepSingleMarket(m.id)
+                                            }
+                                            .testTag("selected_chip_${m.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = m.symbol,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = BullionGold,
+                                                maxLines = 1,
+                                            )
+                                            if (selectedList.size > 1) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "${m.symbol} বাদ দিন",
+                                                    tint = BullionGold,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+
+                    Spacer(Modifier.height(4.dp))
 
                     OutlinedTextField(
                         value = state.marketQuery,
@@ -451,38 +538,58 @@ fun AnalyzeConfigureScreen(
                     }
                 }
 
-                // Market Cards
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.filteredMarkets.forEach { market ->
-                            MarketSelectRow(
-                                market = market,
-                                selected = market.id in state.selectedMarketIds,
-                                onClick = { onToggleMarket(market.id) },
+                // Market Cards (keyed LazyColumn items for smooth 37+ OTC scrolling & reliable taps)
+                if (state.filteredMarkets.isEmpty()) {
+                    item(key = "empty_markets") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ObsidianSurface,
+                            border = BorderStroke(1.dp, ObsidianOutline),
+                        ) {
+                            Text(
+                                text = "কোনো মার্কেট পাওয়া যায়নি। সার্চ টেক্সট বা ক্যাটাগরি পরিবর্তন করুন।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
                             )
                         }
                     }
+                } else {
+                    items(
+                        items = state.filteredMarkets,
+                        key = { it.id },
+                    ) { market ->
+                        MarketSelectRow(
+                            market = market,
+                            selected = market.id in state.selectedMarketIds,
+                            onClick = { onToggleMarket(market.id) },
+                        )
+                    }
                 }
 
-                // Optional exact broker OTC price calibration field (for single selected market)
-                if (state.selectedMarketIds.size == 1) {
-                    item {
+                // Optional exact broker OTC price calibration field
+                val manualTarget = state.manualPriceTargetMarket
+                val selectedOtcCount = state.selectedMarkets.count { it.isOtc }
+                if (manualTarget != null) {
+                    item(key = "manual_price_card") {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = ObsidianSurface,
-                            border = BorderStroke(1.dp, ObsidianOutline),
+                            border = BorderStroke(1.dp, BullionGold.copy(alpha = 0.4f)),
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "ব্রোকারের বর্তমান প্রাইস (Quotex OTC — ঐচ্ছিক)",
+                                    text = "${manualTarget.symbol} — ব্রোকারের বর্তমান প্রাইস (ঐচ্ছিক)",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = BullionGold,
                                 )
                                 Text(
-                                    text = "OTC মার্কেটের প্রাইস ব্রোকারের নিজস্ব, তাই Yahoo/Binance থেকে আলাদা হয়। চার্টের আসল প্রাইস (যেমন 159.746) দিলে Entry, SL, TP ও জোন হুবহু মিলবে।",
+                                    text = "OTC মার্কেটের প্রাইস ব্রোকারের নিজস্ব, তাই Yahoo/Binance থেকে আলাদা হয়। চার্টের আসল প্রাইস (যেমন 128.610 বা 159.746) দিলে Entry, SL, TP ও জোন হুবহু মিলবে।",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                 )
@@ -491,7 +598,7 @@ fun AnalyzeConfigureScreen(
                                     onValueChange = onManualPriceChange,
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
-                                    placeholder = { Text("যেমন: 159.746 (ফাঁকা রাখলে লাইভ ফিড নেবে)", fontSize = 12.sp) },
+                                    placeholder = { Text("যেমন: 128.610 (ফাঁকা রাখলে লাইভ ফিড নেবে)", fontSize = 12.sp) },
                                     trailingIcon = {
                                         if (state.manualBrokerPrice.isNotEmpty()) {
                                             IconButton(onClick = { onManualPriceChange("") }) {
@@ -515,6 +622,23 @@ fun AnalyzeConfigureScreen(
                                         .testTag("manual_broker_price_input"),
                                 )
                             }
+                        }
+                    }
+                } else if (selectedOtcCount > 1) {
+                    item(key = "manual_price_multi_hint") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianSurfaceHigh,
+                            border = BorderStroke(1.dp, ObsidianOutline),
+                        ) {
+                            Text(
+                                text = "নির্দিষ্ট ব্রোকার OTC প্রাইস বসাতে উপরের চিপ থেকে ১টি OTC পেয়ার রাখুন।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                            )
                         }
                     }
                 }
@@ -560,10 +684,11 @@ fun AnalyzeConfigureScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${state.selectedBroker.displayName} · ${state.selectedTimeframe.code} · ${state.selectedMarketIds.joinToString(", ")}",
+                        text = "${state.selectedBroker.displayName} · ${state.selectedTimeframe.code} · ${state.selectedMarkets.joinToString(", ") { it.symbol }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -777,12 +902,25 @@ private fun MarketSelectRow(
                     color = TextSecondary,
                 )
             }
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = if (selected) "Selected" else "Not selected",
-                tint = if (selected) BullionGold else ObsidianOutline,
-                modifier = Modifier.size(24.dp),
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = if (selected) "Selected" else "Not selected",
+                    tint = if (selected) BullionGold else TextMuted,
+                    modifier = Modifier.size(26.dp),
+                )
+                if (selected) {
+                    Text(
+                        text = "সিলেক্টেড",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                        color = BullionGold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

@@ -81,6 +81,18 @@ data class SignalPulseUiState(
     val activeReport: MarketAnalysisReport?
         get() = reports.getOrNull(activeReportIndex) ?: reports.firstOrNull()
 
+    val selectedMarkets: List<MarketPair>
+        get() = selectedMarketIds.mapNotNull { id -> ALL_MARKETS.firstOrNull { it.id == id } }
+
+    val manualPriceTargetMarket: MarketPair?
+        get() {
+            val chosen = selectedMarkets
+            if (chosen.isEmpty()) return null
+            if (chosen.size == 1) return chosen.first()
+            val otcOnes = chosen.filter { it.isOtc }
+            return if (otcOnes.size == 1) otcOnes.first() else null
+        }
+
     val filteredMarkets: List<MarketPair>
         get() {
             val q = marketQuery.trim().lowercase()
@@ -197,8 +209,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
             }
         if (match != null) {
             _uiState.update {
+                val changedTarget = it.manualPriceTargetMarket?.id != match.id
                 it.copy(
-                    selectedMarketIds = setOf(match.id),
+                    selectedMarketIds = linkedSetOf(match.id),
+                    manualBrokerPrice = if (changedTarget) "" else it.manualBrokerPrice,
                     toastMessage = "অটো-সিলেক্ট হয়েছে: ${match.symbol}",
                 )
             }
@@ -247,17 +261,71 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleMarketSelection(marketId: String) {
+        val clicked = ALL_MARKETS.firstOrNull { it.id == marketId } ?: return
         _uiState.update { state ->
-            val current = state.selectedMarketIds.toMutableSet()
+            val current = state.selectedMarketIds.toMutableList()
+            val prevTargetId = state.manualPriceTargetMarket?.id
+            val toast: String?
             if (current.contains(marketId)) {
-                if (current.size > 1) current.remove(marketId)
-            } else {
-                if (current.size >= 3) {
-                    return@update state.copy(toastMessage = "একবারে সর্বোচ্চ ৩টি মার্কেট সিলেক্ট করা যাবে।")
+                if (current.size <= 1) {
+                    return@update state.copy(
+                        toastMessage = "${clicked.symbol} আগে থেকেই সিলেক্টেড। অন্য পেয়ারে ট্যাপ করে বদলাতে পারেন।",
+                    )
                 }
-                current.add(marketId)
+                current.remove(marketId)
+                toast = "${clicked.symbol} বাদ দেওয়া হয়েছে।"
+            } else {
+                toast = if (current.size >= 3) {
+                    val removedId = current.removeAt(0)
+                    val removedSym = ALL_MARKETS.firstOrNull { it.id == removedId }?.symbol ?: removedId
+                    current.add(marketId)
+                    "$removedSym সরিয়ে ${clicked.symbol} সিলেক্ট হয়েছে ✓"
+                } else {
+                    current.add(marketId)
+                    "${clicked.symbol} সিলেক্ট হয়েছে (${current.size}/3) ✓"
+                }
             }
-            state.copy(selectedMarketIds = current)
+            val nextSet = LinkedHashSet(current)
+            val updatedState = state.copy(selectedMarketIds = nextSet, toastMessage = toast)
+            val newTargetId = updatedState.manualPriceTargetMarket?.id
+            if (prevTargetId != newTargetId) {
+                updatedState.copy(manualBrokerPrice = "")
+            } else {
+                updatedState
+            }
+        }
+    }
+
+    fun removeMarketSelection(marketId: String) {
+        _uiState.update { state ->
+            if (!state.selectedMarketIds.contains(marketId)) return@update state
+            if (state.selectedMarketIds.size <= 1) {
+                return@update state.copy(toastMessage = "কমপক্ষে ১টি মার্কেট সিলেক্ট থাকতে হবে।")
+            }
+            val prevTargetId = state.manualPriceTargetMarket?.id
+            val next = LinkedHashSet(state.selectedMarketIds.filter { it != marketId })
+            val removedSym = ALL_MARKETS.firstOrNull { it.id == marketId }?.symbol ?: marketId
+            val updated = state.copy(
+                selectedMarketIds = next,
+                toastMessage = "$removedSym বাদ দেওয়া হয়েছে।",
+            )
+            if (prevTargetId != updated.manualPriceTargetMarket?.id) {
+                updated.copy(manualBrokerPrice = "")
+            } else {
+                updated
+            }
+        }
+    }
+
+    fun keepSingleMarket(marketId: String) {
+        val target = ALL_MARKETS.firstOrNull { it.id == marketId } ?: return
+        _uiState.update { state ->
+            val changedTarget = state.manualPriceTargetMarket?.id != target.id
+            state.copy(
+                selectedMarketIds = linkedSetOf(target.id),
+                manualBrokerPrice = if (changedTarget) "" else state.manualBrokerPrice,
+                toastMessage = "শুধু ${target.symbol} রাখা হয়েছে ✓",
+            )
         }
     }
 
@@ -319,7 +387,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startAnalysis() {
         val snapshot = _uiState.value
-        val markets = ALL_MARKETS.filter { it.id in snapshot.selectedMarketIds }
+        val markets = snapshot.selectedMarkets
         if (markets.isEmpty()) {
             _uiState.update { it.copy(toastMessage = "কমপক্ষে ১টি মার্কেট সিলেক্ট করুন।") }
             return
@@ -377,7 +445,8 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     // Merge embedded phone-local Bridge live price & built OHLC candles if fresh (< 90s)
                     val bridgeData = localBridgeServer.getDataForMarket(market.symbol)
                     val bridgeFresh = bridgeData != null && (System.currentTimeMillis() - bridgeData.lastTickMs) < 90_000L
-                    val manualPrice = if (markets.size == 1) {
+                    val manualTargetId = snapshot.manualPriceTargetMarket?.id
+                    val manualPrice = if (market.id == manualTargetId) {
                         snapshot.manualBrokerPrice.toDoubleOrNull()?.takeIf { it > 0.0 && !it.isInfinite() && !it.isNaN() }
                     } else {
                         null

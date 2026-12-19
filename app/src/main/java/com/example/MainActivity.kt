@@ -217,6 +217,8 @@ private fun SignalPulseApp(
                                     onQueryChange = viewModel::updateMarketQuery,
                                     onManualPriceChange = viewModel::updateManualBrokerPrice,
                                     onToggleMarket = viewModel::toggleMarketSelection,
+                                    onRemoveMarket = viewModel::removeMarketSelection,
+                                    onKeepSingleMarket = viewModel::keepSingleMarket,
                                     onStartAnalysis = viewModel::startAnalysis,
                                     onTestBridge = viewModel::testBridgeConnection,
                                     onClearBridgeTest = viewModel::clearBridgeTestResult,

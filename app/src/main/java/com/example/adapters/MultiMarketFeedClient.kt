@@ -246,11 +246,11 @@ class MultiMarketFeedClient(
             val yh = fetchYahooCandles(market.yahooSymbol, timeframe)
             if (yh.isSuccess) {
                 val data = yh.getOrThrow()
-                if (!isFlatCandleSeries(data.candles)) return yh
-                // Weekend / closed FX session returns flat 1m bars — fall back to last active intraday candles
+                if (!isFlatCandleSeries(data.candles) && data.candles.size >= 20) return yh
+                // Weekend / sparse exotic FX session returns flat or very short 1m bars — fall back to last active intraday candles
                 for (fallbackTf in listOf(TimeframeOption.M15, TimeframeOption.H1)) {
                     val retry = fetchYahooCandles(market.yahooSymbol, fallbackTf).getOrNull()
-                    if (retry != null && !isFlatCandleSeries(retry.candles)) {
+                    if (retry != null && !isFlatCandleSeries(retry.candles) && retry.candles.size >= 20) {
                         return Result.success(
                             retry.copy(
                                 sourceLabel = "Yahoo (${fallbackTf.code} সক্রিয় সেশন)",
