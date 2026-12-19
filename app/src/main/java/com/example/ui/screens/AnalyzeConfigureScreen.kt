@@ -24,7 +24,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LayersClear
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingFlat
@@ -295,7 +297,7 @@ private fun LiveMultiTimeframeDashboardCard(
                             .background(if (snap.isRunning) EmeraldBright else TextMuted, CircleShape),
                     )
                 Text(
-                    text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ ব্রেন v4.0 ড্যাশবোর্ড",
+                    text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ ব্রেন v5.0 ড্যাশবোর্ড",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary,
                 )
@@ -309,8 +311,19 @@ private fun LiveMultiTimeframeDashboardCard(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                IconButton(
+                    onClick = { ScreenScanOverlayService.setZonesOverlayVisible(!snap.zonesOverlayVisible) },
+                    modifier = Modifier.testTag("toggle_chart_lines_button"),
+                ) {
+                    Icon(
+                        imageVector = if (snap.zonesOverlayVisible) Icons.Rounded.ShowChart else Icons.Rounded.LayersClear,
+                        contentDescription = if (snap.zonesOverlayVisible) "চার্ট জোন লাইন চালু" else "চার্ট জোন লাইন বন্ধ",
+                        tint = if (snap.zonesOverlayVisible) CyanAiBright else TextMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
                 IconButton(
                     onClick = { ScreenScanOverlayService.setAlertsEnabled(!snap.alertsEnabled) },
                     modifier = Modifier.testTag("toggle_live_alerts_button"),
@@ -480,8 +493,59 @@ private fun LiveMultiTimeframeDashboardCard(
                 }
             }
 
-            // Market Condition, Forming Push, Key Zones, 1M Pro Strategies & Devil's Advocate
+            // Anti-Martingale / Loss-Streak Discipline Guard Alert
+            if (snap.disciplineAlertBn.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CrimsonBright.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CrimsonBright.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "🛑 ${snap.disciplineAlertBn}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = CrimsonBright,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
+
+            // Market Condition, SMC Structure, Forming Push, Key Zones, 1M Pro Strategies & Devil's Advocate
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (snap.smcStructureCode.isNotBlank() || snap.confidenceBreakdownBn.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CyanAiBright.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, CyanAiBright.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            val headerParts = buildList {
+                                if (snap.smcStructureCode.isNotBlank()) add("SMC: ${snap.smcStructureCode}")
+                                if (snap.confidenceBreakdownBn.isNotBlank()) add(snap.confidenceBreakdownBn)
+                            }.joinToString("  ·  ")
+                            Text(
+                                text = headerParts,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = CyanAiBright,
+                            )
+                            if (snap.smcStructureDetailBn.isNotBlank()) {
+                                Text(
+                                    text = snap.smcStructureDetailBn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (snap.pushLabelBn.isNotBlank()) {
                     val pushAccent = when (snap.pushState) {
                         CandlePushState.BUYER_PUSH_UP -> EmeraldBright

@@ -107,8 +107,10 @@ class ScreenScanOverlayService : Service() {
     private val alertEngine by lazy { LiveAlertEngine(applicationContext) }
     private val pushTracker = FormingCandlePushTracker()
     private val zoneMemory = KeyLevelZoneMemory()
+    private val structureDetector = MarketStructureDetector()
 
     private var cachedHistory: List<TrackedSignalRecord> = emptyList()
+    private var zonesOverlayView: LiveChartZoneOverlayView? = null
 
     private var windowManager: WindowManager? = null
     private var mediaProjection: MediaProjection? = null
@@ -127,6 +129,7 @@ class ScreenScanOverlayService : Service() {
     private var cardBg: GradientDrawable? = null
     private var hdrPairTv: TextView? = null
     private var hdrAiTv: TextView? = null
+    private var linesBtnTv: TextView? = null
     private var soundBtnTv: TextView? = null
     private var heroVerdictTv: TextView? = null
     private var heroWinTv: TextView? = null
@@ -136,6 +139,7 @@ class ScreenScanOverlayService : Service() {
     private var keyZoneTv: TextView? = null
     private var proStratTv: TextView? = null
     private var devilTv: TextView? = null
+    private var smcTv: TextView? = null
     private var coachTv: TextView? = null
     private var conditionTv: TextView? = null
     private var intentTv: TextView? = null
@@ -196,6 +200,12 @@ class ScreenScanOverlayService : Service() {
                 cachedHistory = list
             }
         }
+        serviceScope.launch {
+            _zonesOverlayVisible.collect { visible ->
+                zonesOverlayView?.visibility = if (visible) View.VISIBLE else View.GONE
+                linesBtnTv?.text = if (visible) "📈" else "📉"
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -234,12 +244,14 @@ class ScreenScanOverlayService : Service() {
             alertEngine.alertsEnabled = _alertsEnabled.value
             setupProjection(resultCode, resultData)
             showFloatingLogoBubble()
+            showChartZonesOverlay()
             _isRunning.value = true
             _liveSnapshot.value = LiveScanSnapshot(
                 isRunning = true,
                 isAutoLive = startAutoLive,
                 alertsEnabled = _alertsEnabled.value,
-                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ v4.0 স্ক্যান শুরু হচ্ছে…",
+                zonesOverlayVisible = _zonesOverlayVisible.value,
+                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ v5.0 স্ক্যান শুরু হচ্ছে…",
             )
             if (startAutoLive) {
                 enableAutoLiveLoop()
@@ -397,6 +409,40 @@ class ScreenScanOverlayService : Service() {
         soundBtnTv?.text = if (next) "🔊" else "🔇"
     }
 
+    private fun toggleChartLines() {
+        val next = !_zonesOverlayVisible.value
+        _zonesOverlayVisible.value = next
+        zonesOverlayView?.visibility = if (next) View.VISIBLE else View.GONE
+        _liveSnapshot.value = _liveSnapshot.value.copy(zonesOverlayVisible = next)
+        linesBtnTv?.text = if (next) "📈" else "📉"
+    }
+
+    private fun showChartZonesOverlay() {
+        removeChartZonesOverlay()
+        val wm = windowManager ?: return
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        val view = LiveChartZoneOverlayView(this).apply {
+            visibility = if (_zonesOverlayVisible.value) View.VISIBLE else View.GONE
+        }
+        zonesOverlayView = view
+        runCatching { wm.addView(view, params) }
+    }
+
+    private fun removeChartZonesOverlay() {
+        val v = zonesOverlayView ?: return
+        runCatching { windowManager?.removeView(v) }
+        zonesOverlayView = null
+    }
+
     private fun enableAutoLiveLoop() {
         autoLiveEnabled = true
         _isAutoLive.value = true
@@ -496,8 +542,9 @@ class ScreenScanOverlayService : Service() {
                 // 2) Forming candle real Buyer/Seller push tracker
                 val pushResult = pushTracker.recordAndEvaluate(lastOcrPriceVal, scan, now)
 
-                // 3) Key Level Demand/Supply Zone Memory + Round Number detector
+                // 3) Key Level Demand/Supply Zone Memory + Round Number + SMC Structure (BOS/CHoCH)
                 val keyZones = zoneMemory.observeAndAnalyze(lastOcrPair, lastOcrPriceVal, lastDecimals, scan, now)
+                val smcStruct = structureDetector.update(scan)
 
                 // 4) 3-frame rolling smoothing
                 recentDirections.addLast(scan.direction)
@@ -567,9 +614,22 @@ class ScreenScanOverlayService : Service() {
                     h1m5Conflict = h1m5Conflict,
                 )
 
-                // 8) Sniper Candle-Close Timer & Pair Performance Coach
+                // 8) Sniper Candle-Close Timer, Pair Coach & Consecutive Loss Discipline Guard
                 val timerEval = SniperTimerEvaluator.evaluate(lastTimerSec)
                 val pairCoach = PairPerformanceCoach.evaluate(lastOcrPair, cachedHistory)
+                var lossStreak = 0
+                for (rec in cachedHistory.sortedByDescending { it.openedAtMs }) {
+                    when (rec.status) {
+                        TradeStatus.LOSS -> lossStreak++
+                        TradeStatus.WIN -> break
+                        else -> continue
+                    }
+                }
+                val disciplineAlert = when {
+                    lossStreak >= 3 -> "🛑 টানা $lossStreak লস হয়েছে — এখন বিরতি নিন, Martingale করবেন না!"
+                    lossStreak == 2 -> "⚠ টানা ২ লস — রিস্ক ১%-এ নামিয়ে শুধু সেরা সেটআপ নিন।"
+                    else -> ""
+                }
 
                 val hasFirebase = runCatching { FirebaseApp.getApps(applicationContext).isNotEmpty() }.getOrDefault(false)
                 val shouldRunGemini = hasFirebase && !isGeminiRunning &&
@@ -621,8 +681,11 @@ class ScreenScanOverlayService : Service() {
                     appendLine("1M Pro Strategies: ${proEval.summaryBn}")
                     appendLine("Devil's Advocate check: ${devil.questionAnswerBn}")
                     if (timerEval.seconds != null) appendLine("Broker candle timer: ${timerEval.seconds}s remaining (${timerEval.urgency.name})")
+                    if (smcStruct.codeLabel.isNotBlank()) appendLine("SMC Structure: ${smcStruct.codeLabel} — ${smcStruct.detailBn}")
                     if (pairCoach.totalSettled >= 2) appendLine("User history on pair: ${pairCoach.noteBn}")
                 }
+                val confBreakdown = "MTF ${fusion.freshCount}/4 · Pro ${proEval.matchedCount}/7 · ${if (pushResult.state == CandlePushState.NEUTRAL_FLOW) "Neutral" else "Push✓"}" +
+                    if (smcStruct.codeLabel.isNotBlank()) " · ${smcStruct.codeLabel}" else ""
 
                 val snap = LiveScanSnapshot(
                     isRunning = true,
@@ -646,10 +709,10 @@ class ScreenScanOverlayService : Service() {
                     },
                     riskWarningBn = devil.blockersBn.firstOrNull() ?: session.newsWarningBn ?: scan.riskReasonsBn.firstOrNull(),
                     engineBadgeBn = when {
-                        geminiFresh && lastGeminiAligned -> "Gemini v4 + Multi-TF"
-                        cachedQuantReport != null -> "Brain v4 + 30 Strat"
-                        hasFirebase -> "Gemini v4 Ready"
-                        else -> "Price Action Brain v4"
+                        geminiFresh && lastGeminiAligned -> "Gemini v5 + AR"
+                        cachedQuantReport != null -> "Brain v5 + AR"
+                        hasFirebase -> "Gemini v5 Ready"
+                        else -> "Price Action v5 + AR"
                     },
                     slots = tfSlots.toMap(),
                     quantSummaryBn = quantSummary,
@@ -674,11 +737,26 @@ class ScreenScanOverlayService : Service() {
                     pairCoachNoteBn = pairCoach.noteBn,
                     pairCoachRisky = pairCoach.isRiskyPair,
                     alertsEnabled = _alertsEnabled.value,
+                    zonesOverlayVisible = _zonesOverlayVisible.value,
+                    smcStructureCode = smcStruct.codeLabel,
+                    smcStructureDetailBn = smcStruct.detailBn,
+                    confidenceBreakdownBn = confBreakdown,
+                    disciplineAlertBn = disciplineAlert,
                 )
 
                 _liveSnapshot.value = snap
                 renderBubble(snap)
                 renderDetailCard(snap)
+                zonesOverlayView?.updateState(
+                    zones = keyZones.activeZones,
+                    decimals = lastDecimals,
+                    currentZonePct = scan.zonePositionPct,
+                    pushState = pushResult.state,
+                    nearRoundNumber = keyZones.nearRoundNumber,
+                    roundNumberLabel = keyZones.roundNumberNoteBn,
+                    smcLabelBn = smcStruct.codeLabel,
+                    devilsVetoed = devil.vetoToWait,
+                )
 
                 // 9) Fire tactile vibration / voice cue with smart deduplication
                 alertEngine.onLiveSignal(
@@ -960,10 +1038,18 @@ class ScreenScanOverlayService : Service() {
         }
         hdrAiTv = aiTv
 
+        val linesTv = TextView(this).apply {
+            text = if (_zonesOverlayVisible.value) "📈" else "📉"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(6), dp(2), dp(2), dp(2))
+            setOnClickListener { toggleChartLines() }
+        }
+        linesBtnTv = linesTv
+
         val sndTv = TextView(this).apply {
             text = if (_alertsEnabled.value) "🔊" else "🔇"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setPadding(dp(6), dp(2), dp(4), dp(2))
             setOnClickListener { toggleAlerts() }
         }
         soundBtnTv = sndTv
@@ -978,6 +1064,7 @@ class ScreenScanOverlayService : Service() {
         }
         hdrRow.addView(pairTv)
         hdrRow.addView(aiTv)
+        hdrRow.addView(linesTv)
         hdrRow.addView(sndTv)
         hdrRow.addView(minBtn)
 
@@ -1063,6 +1150,8 @@ class ScreenScanOverlayService : Service() {
         proStratTv = prTv
         val dvTv = makeInfoLine("#FDA4AF", bold = true)
         devilTv = dvTv
+        val smcLineTv = makeInfoLine("#67E8F9", bold = true)
+        smcTv = smcLineTv
         val cchTv = makeInfoLine("#C4B5FD", bold = false)
         coachTv = cchTv
         val condTv = makeInfoLine("#38BDF8", bold = true)
@@ -1075,6 +1164,7 @@ class ScreenScanOverlayService : Service() {
         body.addView(heroRow)
         body.addView(eTimerTv)
         body.addView(tfRow)
+        body.addView(smcLineTv)
         body.addView(pTv)
         body.addView(zTv)
         body.addView(prTv)
@@ -1172,7 +1262,16 @@ class ScreenScanOverlayService : Service() {
             if (snap.payoutPct != null) append(" · ${snap.payoutPct}%")
         }
         hdrAiTv?.text = if (snap.isGeminiRunning) "Gemini…" else snap.engineBadgeBn
+        linesBtnTv?.text = if (snap.zonesOverlayVisible) "📈" else "📉"
         soundBtnTv?.text = if (snap.alertsEnabled) "🔊" else "🔇"
+        smcTv?.text = buildString {
+            if (snap.smcStructureCode.isNotBlank()) append("SMC: ${snap.smcStructureCode}")
+            if (snap.confidenceBreakdownBn.isNotBlank()) {
+                if (isNotEmpty()) append("  |  ")
+                append(snap.confidenceBreakdownBn)
+            }
+        }
+        smcTv?.visibility = if (!smcTv?.text.isNullOrBlank()) View.VISIBLE else View.GONE
 
         heroVerdictTv?.text = snap.next1mLabelBn
         heroVerdictTv?.setTextColor(Color.parseColor(accentHex))
@@ -1203,7 +1302,7 @@ class ScreenScanOverlayService : Service() {
         )
         keyZoneTv?.text = "জোন: ${snap.keyLevelsBn.ifBlank { "মাপছে…" }}"
         proStratTv?.text = snap.proStrategiesBn.ifBlank { "৭টি ১M প্রো-লজিক যাচাই চলছে…" }
-        devilTv?.text = snap.devilsAdvocateBn.ifBlank { "সেল্ফ-চেক প্রস্তুত" }
+        devilTv?.text = snap.disciplineAlertBn.ifBlank { snap.devilsAdvocateBn.ifBlank { "সেল্ফ-চেক প্রস্তুত" } }
         coachTv?.text = snap.pairCoachNoteBn
         coachTv?.visibility = if (snap.pairCoachNoteBn.isNotBlank()) View.VISIBLE else View.GONE
 
@@ -1288,6 +1387,7 @@ class ScreenScanOverlayService : Service() {
         detailCardRoot = null
         hdrPairTv = null
         hdrAiTv = null
+        linesBtnTv = null
         soundBtnTv = null
         heroVerdictTv = null
         heroWinTv = null
@@ -1296,6 +1396,7 @@ class ScreenScanOverlayService : Service() {
         keyZoneTv = null
         proStratTv = null
         devilTv = null
+        smcTv = null
         coachTv = null
         conditionTv = null
         intentTv = null
@@ -1309,6 +1410,7 @@ class ScreenScanOverlayService : Service() {
 
     private fun removeFloatingViews() {
         removeDetailCard()
+        removeChartZonesOverlay()
         val b = bubbleContainer ?: return
         runCatching { windowManager?.removeView(b) }
         bubbleContainer = null
@@ -1326,6 +1428,7 @@ class ScreenScanOverlayService : Service() {
         previousFrameForSeq?.recycle()
         previousFrameForSeq = null
         pushTracker.reset()
+        structureDetector.reset()
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
@@ -1374,7 +1477,7 @@ class ScreenScanOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("SignalPulse Live Brain v4.0 চালু")
+            .setContentTitle("SignalPulse Live Brain v5.0 চালু")
             .setContentText("ভাসমান UP/DOWN লোগোতে ট্যাপ করে সম্পূর্ণ AI রিপোর্ট দেখুন।")
             .setContentIntent(openIntent)
             .addAction(0, "বন্ধ করুন", stopIntent)
@@ -1406,12 +1509,20 @@ class ScreenScanOverlayService : Service() {
         private val _alertsEnabled = MutableStateFlow(true)
         val alertsEnabled: StateFlow<Boolean> = _alertsEnabled.asStateFlow()
 
+        private val _zonesOverlayVisible = MutableStateFlow(true)
+        val zonesOverlayVisible: StateFlow<Boolean> = _zonesOverlayVisible.asStateFlow()
+
         private val _liveSnapshot = MutableStateFlow(LiveScanSnapshot())
         val liveSnapshot: StateFlow<LiveScanSnapshot> = _liveSnapshot.asStateFlow()
 
         fun setAlertsEnabled(enabled: Boolean) {
             _alertsEnabled.value = enabled
             _liveSnapshot.value = _liveSnapshot.value.copy(alertsEnabled = enabled)
+        }
+
+        fun setZonesOverlayVisible(visible: Boolean) {
+            _zonesOverlayVisible.value = visible
+            _liveSnapshot.value = _liveSnapshot.value.copy(zonesOverlayVisible = visible)
         }
 
         fun start(context: Context, resultCode: Int, data: Intent, startAutoLive: Boolean = true) {

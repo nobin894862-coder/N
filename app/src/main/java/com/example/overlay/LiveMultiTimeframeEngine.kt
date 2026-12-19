@@ -88,6 +88,12 @@ data class LiveScanSnapshot(
     val pairCoachNoteBn: String = "",
     val pairCoachRisky: Boolean = false,
     val alertsEnabled: Boolean = true,
+    // v5.0 Live AR Chart Zone Lines + SMC Structure + Discipline Guard
+    val zonesOverlayVisible: Boolean = true,
+    val smcStructureCode: String = "",
+    val smcStructureDetailBn: String = "",
+    val confidenceBreakdownBn: String = "",
+    val disciplineAlertBn: String = "",
 )
 
 data class LiveFusionResult(

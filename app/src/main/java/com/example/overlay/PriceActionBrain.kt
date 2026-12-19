@@ -55,6 +55,13 @@ data class KeyLevelAnalysis(
     val nearRoundNumber: Boolean,
     val nearestSellerTouches: Int,
     val nearestBuyerTouches: Int,
+    val activeZones: List<ZoneTouchRecord> = emptyList(),
+)
+
+data class MarketStructureResult(
+    val codeLabel: String,   // e.g. "HH/HL ↑ BOS", "LH/LL ↓ CHoCH"
+    val detailBn: String,
+    val bias: SignalDirection,
 )
 
 data class ProOneMinEval(
@@ -262,6 +269,7 @@ class KeyLevelZoneMemory {
             nearRoundNumber = nearRound,
             nearestSellerTouches = nearestSeller?.sellerTouches ?: 0,
             nearestBuyerTouches = nearestBuyer?.buyerTouches ?: 0,
+            activeZones = list.toList(),
         )
     }
 
@@ -583,5 +591,60 @@ object PairPerformanceCoach {
             else -> "পেয়ার কোচ: $pairSymbol-এ Win Rate $wr% ($wins/$settled)।"
         }
         return PairCoachInsight(note, wr, settled, risky)
+    }
+}
+
+/**
+ * 7) Real SMC Market Structure Detector (HH/HL Uptrend, LH/LL Downtrend, BOS & CHoCH).
+ */
+class MarketStructureDetector {
+
+    private val recentZones = ArrayDeque<Int>()
+    private var prevBias: SignalDirection = SignalDirection.WAIT_HOLD
+
+    fun update(scan: VisualCandleScanResult): MarketStructureResult {
+        if (!scan.hasValidChart) {
+            return MarketStructureResult("", "স্ট্রাকচার ডেটা অপেক্ষায়", SignalDirection.WAIT_HOLD)
+        }
+        recentZones.addLast(scan.zonePositionPct)
+        while (recentZones.size > 6) recentZones.removeFirst()
+        if (recentZones.size < 3) {
+            return MarketStructureResult("SMC স্ক্যান…", "মার্কেট স্ট্রাকচার পড়া হচ্ছে", SignalDirection.WAIT_HOLD)
+        }
+
+        val half = recentZones.size / 2
+        val firstHalf = recentZones.take(half)
+        val secondHalf = recentZones.drop(half)
+        val earlyHigh = firstHalf.maxOrNull() ?: 50
+        val earlyLow = firstHalf.minOrNull() ?: 50
+        val lateHigh = secondHalf.maxOrNull() ?: 50
+        val lateLow = secondHalf.minOrNull() ?: 50
+
+        return when {
+            lateHigh >= earlyHigh + 5 && lateLow >= earlyLow + 3 -> {
+                val isChoch = prevBias == SignalDirection.PUT_SELL
+                prevBias = SignalDirection.CALL_BUY
+                if (isChoch) {
+                    MarketStructureResult("CHoCH ↑ Bullish", "আগের ডাউনট্রেন্ড ভেঙে উপরে স্ট্রাকচার শিফট (CHoCH ↑)!", SignalDirection.CALL_BUY)
+                } else {
+                    MarketStructureResult("HH/HL ↑ BOS", "Higher High + Higher Low তৈরি হচ্ছে (Bullish BOS ↑)", SignalDirection.CALL_BUY)
+                }
+            }
+            lateLow <= earlyLow - 5 && lateHigh <= earlyHigh - 3 -> {
+                val isChoch = prevBias == SignalDirection.CALL_BUY
+                prevBias = SignalDirection.PUT_SELL
+                if (isChoch) {
+                    MarketStructureResult("CHoCH ↓ Bearish", "আগের আপট্রেন্ড ভেঙে নিচে স্ট্রাকচার শিফট (CHoCH ↓)!", SignalDirection.PUT_SELL)
+                } else {
+                    MarketStructureResult("LH/LL ↓ BOS", "Lower High + Lower Low তৈরি হচ্ছে (Bearish BOS ↓)", SignalDirection.PUT_SELL)
+                }
+            }
+            else -> MarketStructureResult("RANGE / CONSOL", "মার্কেট সাইডওয়েজ কনসোলিডেশন বক্সে আছে", SignalDirection.WAIT_HOLD)
+        }
+    }
+
+    fun reset() {
+        recentZones.clear()
+        prevBias = SignalDirection.WAIT_HOLD
     }
 }
