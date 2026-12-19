@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -89,9 +92,24 @@ jobs:
             gradle assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Upload SignalPulse APK
+      - name: Upload SignalPulse APK (Artifact ZIP)
         uses: actions/upload-artifact@v4
         with:
           name: SignalPulse-AI-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
           retention-days: 30
+
+      - name: Publish Direct APK to GitHub Releases (No ZIP!)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SignalPulse-AI.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest SignalPulse-AI.apk --clobber
+          else
+            gh release create latest SignalPulse-AI.apk \
+              --title "SignalPulse AI (Latest APK)" \
+              --notes "Direct APK download — tap SignalPulse-AI.apk to install without unzipping." \
+              --latest
+          fi
