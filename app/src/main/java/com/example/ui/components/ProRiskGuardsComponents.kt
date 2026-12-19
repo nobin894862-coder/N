@@ -180,8 +180,8 @@ fun FloatingOverlayLauncherCard(
         if (res.resultCode == Activity.RESULT_OK && data != null) {
             ScreenScanOverlayService.start(context, res.resultCode, data, startAutoLive = pendingAutoLive)
             onToast(
-                if (pendingAutoLive) "● LIVE অটো-স্ক্যান চালু হয়েছে! Quotex চার্ট খুলে রাখলেই প্রতি ৪ সেকেন্ডে রেজাল্ট দেখাবে।"
-                else "ভাসমান SP বাটন চালু হয়েছে! চার্ট খুলে SP বাটনে ট্যাপ করুন।",
+                if (pendingAutoLive) "● LIVE স্ক্যানার চালু! ব্রোকার চার্টে গিয়ে ভাসমান UP/DOWN লোগোতে ট্যাপ করুন।"
+                else "ভাসমান UP/DOWN লোগো চালু হয়েছে! চার্ট খুলে লোগোতে ট্যাপ করুন।",
             )
         } else {
             onToast("স্ক্রিন ক্যাপচার অনুমতি দেওয়া হয়নি।")
@@ -209,12 +209,12 @@ fun FloatingOverlayLauncherCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("floating_overlay_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = ObsidianSurface,
-        border = BorderStroke(1.dp, if (overlayRunning) EmeraldBright.copy(alpha = 0.7f) else CyanAiBright.copy(alpha = 0.45f)),
+        border = BorderStroke(1.5.dp, if (overlayRunning) EmeraldBright.copy(alpha = 0.78f) else BullionGold.copy(alpha = 0.6f)),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -222,27 +222,27 @@ fun FloatingOverlayLauncherCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = (if (overlayRunning) EmeraldBright else CyanAiBright).copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = (if (overlayRunning) EmeraldBright else BullionGold).copy(alpha = 0.16f),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PictureInPictureAlt,
                         contentDescription = null,
-                        tint = if (overlayRunning) EmeraldBright else CyanAiBright,
-                        modifier = Modifier.padding(8.dp).size(20.dp),
+                        tint = if (overlayRunning) EmeraldBright else BullionGold,
+                        modifier = Modifier.padding(9.dp).size(22.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (overlayRunning && autoLiveOn) "● LIVE অটো-স্ক্যান চলছে" else "লাইভ স্ক্রিন-রেকর্ড স্ক্যানার (OTC চার্ট)",
+                        text = if (overlayRunning && autoLiveOn) "● LIVE ফুল-ডিসপ্লে স্ক্যানার চলছে" else "ফুল-ডিসপ্লে লাইভ স্ক্যানার (UP/DOWN লোগো)",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = if (overlayRunning && autoLiveOn) EmeraldBright else TextPrimary,
                     )
                     Text(
                         text = if (overlayRunning) {
-                            "স্ক্রিন খোলা রাখলেই প্রতি ৪ সেকেন্ডে আপডেট হবে — কার্ড থেকে Pause/বন্ধ করতে পারবেন।"
+                            "ভাসমান UP/DOWN লোগোতে ট্যাপ করে Entry প্রাইস, 1H/5M/5S স্ট্রাকচার ও Gemini AI রিপোর্ট দেখুন।"
                         } else {
-                            "স্ক্রিন রেকর্ডের মতো Quotex চার্ট চালু রেখেই রিয়েল-টাইম ক্যান্ডেল, উইক ও প্রাইস বিশ্লেষণ!"
+                            "ব্রোকার চার্টে 1H, 5M ও 5S দেখালেই লোগোতে UP/DOWN + উইন রেট ভাসবে ও ট্যাপে সম্পূর্ণ বিশ্লেষণ খুলবে।"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,

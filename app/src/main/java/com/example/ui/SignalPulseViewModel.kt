@@ -762,6 +762,43 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun trackLiveSnapshot(snap: com.example.overlay.LiveScanSnapshot) {
+        if (!snap.isRunning || snap.winRatePct <= 0) {
+            showToast("প্রথমে লাইভ স্ক্যানার চালু করে একটি চার্ট স্ক্যান করুন।")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val entry = snap.entryPriceValue
+        val pip = if (snap.decimals <= 2) 0.1 else if (snap.decimals == 3) 0.01 else 0.0001
+        val sl = if (snap.direction == SignalDirection.PUT_SELL) entry + pip * 8 else (entry - pip * 8).coerceAtLeast(pip)
+        val tp = if (snap.direction == SignalDirection.PUT_SELL) (entry - pip * 14).coerceAtLeast(pip) else entry + pip * 14
+        val record = TrackedSignalRecord(
+            id = UUID.randomUUID().toString(),
+            brokerName = _uiState.value.selectedBroker.displayName,
+            marketId = snap.pairSymbol.replace(Regex("[^A-Z0-9]"), "").ifBlank { "LIVE_SCAN" },
+            marketSymbol = snap.pairSymbol.ifBlank { "লাইভ চার্ট" },
+            timeframeCode = "M1",
+            direction = snap.direction,
+            accuracyPct = snap.winRatePct.coerceIn(35, 92),
+            entryPrice = entry,
+            stopLoss = sl,
+            takeProfit = tp,
+            exitPrice = null,
+            openedAtMs = now,
+            expiresAtMs = now + 60_000L,
+            status = TradeStatus.PENDING,
+            geminiAligned = snap.geminiAligned,
+            noteBn = "লাইভ স্ক্যান (${snap.activeSlot.code}): ${snap.marketConditionBn.take(50)}",
+            decimals = snap.decimals,
+        )
+        viewModelScope.launch {
+            historyRepo.save(record)
+            _uiState.update {
+                it.copy(toastMessage = "${record.marketSymbol} (${snap.direction.labelEn}) হিস্ট্রিতে ট্র্যাক হয়েছে ✓")
+            }
+        }
+    }
+
     // --- Pre-Trade Discipline Checklist ---
 
     fun toggleChecklistItem(id: String) {

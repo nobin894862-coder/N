@@ -278,6 +278,7 @@ private fun SignalPulseApp(
                                     onSaveRiskProfile = viewModel::saveRiskProfile,
                                     onStartCooldown = { viewModel.startCooldown(15) },
                                     onClearCooldown = viewModel::clearCooldown,
+                                    onTrackLiveSnapshot = viewModel::trackLiveSnapshot,
                                 )
                                 AnalyzeStage.RUNNING -> AnalyzeRunningScreen(state = state)
                                 AnalyzeStage.RESULTS -> AnalysisResultScreen(

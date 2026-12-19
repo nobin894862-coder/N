@@ -152,6 +152,7 @@ class GeminiVisionAnalyzer {
         sessionGuard: MarketSessionRiskReport? = null,
         moneyGuard: MoneyManagementGuardReport? = null,
         payoutOverridePct: Int? = ocrData.payoutPct,
+        extraMultiTfContext: String = "",
     ): VisionAnalysisReport {
         val displaySym = overrideSymbol.ifBlank { ocrData.detectedSymbol.ifBlank { "অজানা পেয়ার" } }
         val dualAlign = ChartVisualPixelAnalyzer.analyzeDualTimeframe(
@@ -202,7 +203,10 @@ class GeminiVisionAnalyzer {
                         "S=${calibratedQuantReport.technicals.supportLevel}, R=${calibratedQuantReport.technicals.resistanceLevel}).",
                 )
             }
-            appendLine("Inspect the candlestick chart visually right now and give a fully transparent Bengali verdict.")
+            if (extraMultiTfContext.isNotBlank()) {
+                appendLine(extraMultiTfContext)
+            }
+            appendLine("Inspect the candlestick chart visually right now and give a fully transparent Bengali verdict focusing on exact Entry Price, Market Condition, What the market wants next, and Next 1-Minute UP/DOWN accuracy.")
         }
 
         val input = content {

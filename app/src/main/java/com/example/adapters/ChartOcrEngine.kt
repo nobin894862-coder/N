@@ -33,7 +33,7 @@ object ChartOcrEngine {
     private val PAYOUT_REGEX = Regex("\\b([5-9]\\d|100)\\s*%")
     private val TIMER_REGEX = Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
     private val PAIR_REGEX = Regex("\\b([A-Z]{3})\\s*/\\s*([A-Z]{2,3})(?:\\s*\\(?(OTC)\\)?)?", RegexOption.IGNORE_CASE)
-    private val TIMEFRAME_REGEX = Regex("\\b(M1|M2|M3|M5|M15|M30|H1|1m|2m|3m|5m|15m|30m|1h)\\b")
+    private val TIMEFRAME_REGEX = Regex("\\b(S5|S10|S15|S30|M1|M2|M3|M5|M15|M30|H1|5s|10s|15s|30s|1m|2m|3m|5m|15m|30m|1h)\\b", RegexOption.IGNORE_CASE)
 
     /**
      * Safely decodes an image URI with memory-safe downsampling (<= 1440px longest edge)
@@ -130,6 +130,7 @@ object ChartOcrEngine {
                 if (detectedTimeframe.isEmpty()) {
                     TIMEFRAME_REGEX.find(text)?.value?.uppercase()?.let { tf ->
                         detectedTimeframe = when (tf) {
+                            "5S", "10S", "15S", "30S", "S5", "S10", "S15", "S30" -> "S5"
                             "1M" -> "M1"
                             "2M" -> "M2"
                             "3M" -> "M3"
