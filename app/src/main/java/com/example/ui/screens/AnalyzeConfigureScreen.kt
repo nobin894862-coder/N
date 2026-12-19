@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingFlat
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -61,9 +63,11 @@ import com.example.core.SignalDirection
 import com.example.core.TimeframeOption
 import com.example.core.UserBias
 import com.example.core.VisionAnalysisReport
+import com.example.overlay.CandlePushState
 import com.example.overlay.LiveScanSnapshot
 import com.example.overlay.LiveTimeframeSlot
 import com.example.overlay.ScreenScanOverlayService
+import com.example.overlay.TimerUrgency
 import com.example.ui.SignalPulseUiState
 import com.example.ui.components.FloatingOverlayLauncherCard
 import com.example.ui.components.MoneyManagementGuardCard
@@ -290,18 +294,33 @@ private fun LiveMultiTimeframeDashboardCard(
                             .size(9.dp)
                             .background(if (snap.isRunning) EmeraldBright else TextMuted, CircleShape),
                     )
+                Text(
+                    text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ ব্রেন v4.0 ড্যাশবোর্ড",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TextPrimary,
+                )
+                if (snap.payoutPct != null) {
                     Text(
-                        text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ সিগন্যাল ড্যাশবোর্ড",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TextPrimary,
+                        text = "${snap.payoutPct}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                        color = if (snap.payoutPct >= 80) EmeraldBright else CrimsonBright,
                     )
-                    if (snap.payoutPct != null) {
-                        Text(
-                            text = "${snap.payoutPct}%",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                            color = if (snap.payoutPct >= 80) EmeraldBright else CrimsonBright,
-                        )
-                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = { ScreenScanOverlayService.setAlertsEnabled(!snap.alertsEnabled) },
+                    modifier = Modifier.testTag("toggle_live_alerts_button"),
+                ) {
+                    Icon(
+                        imageVector = if (snap.alertsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        contentDescription = if (snap.alertsEnabled) "অ্যালার্ট চালু" else "অ্যালার্ট বন্ধ",
+                        tint = if (snap.alertsEnabled) BullionGold else TextMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -314,6 +333,7 @@ private fun LiveMultiTimeframeDashboardCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
+            }
             }
 
             // Hero Next 1-Minute Verdict + Win Rate + Entry Price
@@ -433,8 +453,125 @@ private fun LiveMultiTimeframeDashboardCard(
                 }
             }
 
-            // Market Condition & Intent
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            // Sniper Timer Pill (when OCR detects broker countdown)
+            if (snap.timerLabelBn.isNotBlank()) {
+                val tColor = when (snap.timerUrgency) {
+                    TimerUrgency.ENTER_NOW -> EmeraldBright
+                    TimerUrgency.PREPARE -> BullionGold
+                    TimerUrgency.LATE_ENTRY -> CrimsonBright
+                    else -> CyanAiBright
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = tColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, tColor.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "⏱ স্নাইপার টাইমার: ${snap.timerLabelBn}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = tColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                    )
+                }
+            }
+
+            // Market Condition, Forming Push, Key Zones, 1M Pro Strategies & Devil's Advocate
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (snap.pushLabelBn.isNotBlank()) {
+                    val pushAccent = when (snap.pushState) {
+                        CandlePushState.BUYER_PUSH_UP -> EmeraldBright
+                        CandlePushState.SELLER_PUSH_DOWN -> CrimsonBright
+                        CandlePushState.EXHAUSTION_TRAP -> AmberHold
+                        CandlePushState.NEUTRAL_FLOW -> TextSecondary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ObsidianSurfaceHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Text(
+                                text = "লাইভ ক্যান্ডেল পুশ: ${snap.pushLabelBn}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = pushAccent,
+                            )
+                            if (snap.pushDetailBn.isNotBlank()) {
+                                Text(
+                                    text = snap.pushDetailBn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (snap.keyLevelsBn.isNotBlank() || snap.buyerZoneNoteBn.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ObsidianSurfaceHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Key Level ও জোন: ${snap.keyLevelsBn}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = BullionGold,
+                            )
+                            if (snap.buyerZoneNoteBn.isNotBlank()) {
+                                Text(text = "🟢 ${snap.buyerZoneNoteBn}", style = MaterialTheme.typography.labelSmall, color = EmeraldBright)
+                            }
+                            if (snap.sellerZoneNoteBn.isNotBlank()) {
+                                Text(text = "🔴 ${snap.sellerZoneNoteBn}", style = MaterialTheme.typography.labelSmall, color = CrimsonBright)
+                            }
+                            if (snap.roundNumberNoteBn.isNotBlank()) {
+                                Text(text = "◎ ${snap.roundNumberNoteBn}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+
+                if (snap.proStrategiesBn.isNotBlank()) {
+                    Text(
+                        text = "⚡ ${snap.proStrategiesBn}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = EmeraldBright,
+                    )
+                }
+
+                if (snap.devilsAdvocateBn.isNotBlank()) {
+                    val dColor = if (snap.devilsVetoed) CrimsonBright else AmberHold
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = dColor.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, dColor.copy(alpha = 0.42f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "কেন লস হতে পারে? — ${snap.devilsAdvocateBn}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = dColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
+                if (snap.pairCoachNoteBn.isNotBlank()) {
+                    Text(
+                        text = snap.pairCoachNoteBn,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (snap.pairCoachRisky) CrimsonBright else CyanAiBright,
+                    )
+                }
+
                 Text(
                     text = "কন্ডিশন: ${snap.marketConditionBn}",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),

@@ -38,15 +38,13 @@ private const val VISION_PRIMARY_TIMEOUT_MS = 28_000L
 private const val VISION_FALLBACK_TIMEOUT_MS = 32_000L
 
 private const val VISION_SYSTEM_PROMPT =
-    "You are an institutional Price Action & Smart Money Concepts (SMC) chart analyst for a Bengali-speaking trader. " +
-        "Examine the uploaded trading platform chart screenshot carefully (candlesticks, wicks, body size, momentum, " +
-        "Support/Resistance levels, Order Blocks, Fair Value Gaps, Liquidity Sweeps, Round Numbers, and Doji chop). " +
-        "Cross-check the visible chart pair name and exact current price pill against the OCR hints and quantitative context provided. " +
-        "Be completely transparent and educational: list EXACT matched signals/strategies in matchedReasonsBn, " +
-        "exact conflicts/warnings in riskReasonsBn, and explain clearly in whyDecisionBodyBn WHY to enter (if BUY/SELL) " +
-        "or WHY NOT to enter (if WAIT_HOLD). Return strict JSON matching the schema. " +
-        "Write all Bengali fields in crisp, natural Bengali (keep BUY, SELL, WAIT, NO TRADE, OTC, M1, M5, S/R, FVG, OB, Doji, Engulfing, Pin Bar in English). " +
-        "Never promise guaranteed profits. If the chart is blurry, choppy, filled with Dojis, or direction is genuinely unclear, return WAIT_HOLD."
+    "You are an elite institutional Price Action & Smart Money Concepts (SMC) human scalper thinking step-by-step for a Bengali-speaking trader. " +
+        "Examine the chart image(s) carefully — if two frames are provided, compare Frame 1 (BEFORE) vs Frame 2 (NOW) to read exact forming-candle Buyer/Seller push, wick rejection speed, and momentum exhaustion. " +
+        "Check EVERY trading logic before deciding: Key Levels (S/R, Order Blocks, FVG, Demand/Supply zones), Psychological Round Numbers (.000/.500/.250), " +
+        "Liquidity Sweeps/Fakeouts, Pin Bar/Hammer/Shooting Star, Engulfing, SNR Break & Retest, 3-Candle impulse, and Doji chop. " +
+        "MANDATORY DEVIL'S ADVOCATE CHECK: Before giving BUY/SELL, ask 'If I enter right now, WHY could I LOSE?' — if a Strong Seller zone sits overhead, a Strong Buyer zone sits below, or wick exhaustion threatens a reversal, downgrade to WAIT_HOLD. " +
+        "Write all Bengali fields in crisp, natural Bengali (keep BUY, SELL, WAIT, NO TRADE, OTC, M1, M5, H1, S5, S/R, FVG, OB, Doji, Engulfing, Pin Bar, Round Number in English). " +
+        "Never promise guaranteed profits. Return strict JSON matching the schema."
 
 class GeminiVisionAnalyzer {
 
@@ -72,6 +70,8 @@ class GeminiVisionAnalyzer {
                 description = "1 to 4 clear warnings or reasons against entry",
             ),
             "warningsBn" to Schema.string(description = "1 short Bengali warning about wicks, OTC noise, or image clarity"),
+            "devilsAdvocateBn" to Schema.string(description = "1 sharp Bengali sentence answering: Why could this trade LOSE right now?"),
+            "buyerSellerPressureBn" to Schema.string(description = "1 crisp Bengali sentence identifying where strong buyers or strong sellers are pushing"),
         ),
     )
 
@@ -153,6 +153,7 @@ class GeminiVisionAnalyzer {
         moneyGuard: MoneyManagementGuardReport? = null,
         payoutOverridePct: Int? = ocrData.payoutPct,
         extraMultiTfContext: String = "",
+        previousFrameBitmap: Bitmap? = null,
     ): VisionAnalysisReport {
         val displaySym = overrideSymbol.ifBlank { ocrData.detectedSymbol.ifBlank { "অজানা পেয়ার" } }
         val dualAlign = ChartVisualPixelAnalyzer.analyzeDualTimeframe(
@@ -210,6 +211,11 @@ class GeminiVisionAnalyzer {
         }
 
         val input = content {
+            if (previousFrameBitmap != null && !previousFrameBitmap.isRecycled) {
+                text("Frame 1 (BEFORE — previous live chart state):")
+                image(previousFrameBitmap)
+                text("Frame 2 (NOW — current live chart state; compare forming candle push, wicks & zone rejections against Frame 1):")
+            }
             image(bitmap)
             text(promptText)
         }
@@ -262,8 +268,20 @@ class GeminiVisionAnalyzer {
                 SignalDirection.PUT_SELL -> "কেন DOWN / SELL এন্ট্রি নেব?"
                 SignalDirection.WAIT_HOLD -> "কেন এখন এন্ট্রি নেব না (NO TRADE)?"
             }
+            val devilsAdvocate = obj.optString("devilsAdvocateBn", "").trim()
+            val pressureNote = obj.optString("buyerSellerPressureBn", "").trim()
+            if (pressureNote.isNotEmpty()) {
+                matchedList.add(0, "বায়ার/সেলার চাপ: $pressureNote")
+            }
+            if (devilsAdvocate.isNotEmpty()) {
+                riskList.add(0, "কেন লস হতে পারে: $devilsAdvocate")
+            }
             val whyBody = obj.optString("whyDecisionBodyBn", "").ifBlank {
                 obj.optString("summaryBn", "স্ক্রিনশট ভিশন বিশ্লেষণ সম্পন্ন হয়েছে।")
+            }
+            val combinedWhyBody = buildString {
+                append(whyBody)
+                if (devilsAdvocate.isNotEmpty()) append(" [সেল্ফ-চেক: $devilsAdvocate]")
             }
 
             val blockedByGuard = moneyGuard?.payoutBlocked == true || moneyGuard?.cooldownActive == true || sessionGuard?.isNewsRiskWindow == true
@@ -302,8 +320,8 @@ class GeminiVisionAnalyzer {
                     SignalDirection.WAIT_HOLD -> "কেন এখন এন্ট্রি নেব না (NO TRADE)?"
                 },
                 whyDecisionBodyBn = if (blockedByGuard) {
-                    listOfNotNull(moneyGuard?.warningBn, sessionGuard?.newsWarningBn, whyBody).joinToString(" ")
-                } else whyBody,
+                    listOfNotNull(moneyGuard?.warningBn, sessionGuard?.newsWarningBn, combinedWhyBody).joinToString(" ")
+                } else combinedWhyBody,
                 matchedReasonsBn = matchedList.distinct(),
                 riskReasonsBn = riskList.distinct(),
                 visualStatsBn = if (visualScan.hasValidChart) {

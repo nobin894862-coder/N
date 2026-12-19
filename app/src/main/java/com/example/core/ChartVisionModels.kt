@@ -23,6 +23,7 @@ data class OcrChartData(
     val timeframeCode: String = "",
     val rawLineCount: Int = 0,
     val axisCandidates: List<Double> = emptyList(),
+    val candleTimerSec: Int? = null,
     val summaryHintBn: String = "",
 )
 

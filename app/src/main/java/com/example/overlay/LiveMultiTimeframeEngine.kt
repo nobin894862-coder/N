@@ -70,6 +70,24 @@ data class LiveScanSnapshot(
     val decimals: Int = 5,
     val stabilityLabel: String = "",
     val geminiAligned: Boolean = false,
+    // v4.0 Human-Like Pro Trading Brain fields
+    val pushState: CandlePushState = CandlePushState.NEUTRAL_FLOW,
+    val pushLabelBn: String = "",
+    val pushDetailBn: String = "",
+    val keyLevelsBn: String = "",
+    val buyerZoneNoteBn: String = "",
+    val sellerZoneNoteBn: String = "",
+    val roundNumberNoteBn: String = "",
+    val proStrategiesBn: String = "",
+    val matchedProCount: Int = 0,
+    val devilsAdvocateBn: String = "",
+    val devilsVetoed: Boolean = false,
+    val timerSeconds: Int? = null,
+    val timerUrgency: TimerUrgency = TimerUrgency.UNKNOWN,
+    val timerLabelBn: String = "",
+    val pairCoachNoteBn: String = "",
+    val pairCoachRisky: Boolean = false,
+    val alertsEnabled: Boolean = true,
 )
 
 data class LiveFusionResult(

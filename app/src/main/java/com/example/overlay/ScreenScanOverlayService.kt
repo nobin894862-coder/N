@@ -31,6 +31,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -74,7 +75,7 @@ import kotlin.math.abs
 private const val TAG = "ScreenScanOverlay"
 private const val CHANNEL_ID = "signal_pulse_overlay_scan"
 private const val NOTIFICATION_ID = 4901
-private const val AUTO_SCAN_INTERVAL_MS = 3_500L
+private const val AUTO_SCAN_INTERVAL_MS = 3_200L
 private const val QUANT_REFRESH_INTERVAL_MS = 28_000L
 private const val GEMINI_AUTO_INTERVAL_MS = 22_000L
 
@@ -84,11 +85,16 @@ const val EXTRA_START_AUTO_LIVE = "extra_start_auto_live"
 const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
 
 /**
- * Full-display live screen scanner powered by:
- *  - Multi-Timeframe Memory (1H, 5M, 1M, 5S) fusing structure & micro momentum
- *  - Floating UP/DOWN/WAIT Logo Bubble showing direction + accuracy right on the logo
- *  - Tap-to-Expand Pro HUD Card showing exact Entry Price, Win Rate %, Market Condition,
- *    Market Intent, Gemini AI Vision + 30-Strategy Engine reasoning, and History tracking.
+ * Version 4.0 Human-Like Pro Full-Display Live Scanner:
+ *  - Floating UP/DOWN/WAIT Logo Bubble with Win Rate % + Sniper Countdown (:08)
+ *  - Tap-to-Expand Pro HUD with Multi-TF Memory (1H/5M/1M/5S)
+ *  - Forming Candle Push Tracker (Strong Buyer/Seller Push & Exhaustion)
+ *  - Key Level Demand/Supply Zone Memory + Round Number Detector (.000/.500/.250)
+ *  - 7 Proven 1-Minute Pro Strategies + 30-Strategy Background Calibration
+ *  - Mandatory Devil's Advocate Filter ("কেন লস হতে পারে?" auto-veto)
+ *  - Multi-Frame Sequence Gemini AI Thinking (BEFORE -> NOW frames)
+ *  - Pair Performance Coach (real Room history win-rate memory)
+ *  - Tactile Haptic Vibration & Bengali/English Voice Alerts with Mute Toggle
  */
 class ScreenScanOverlayService : Service() {
 
@@ -98,6 +104,11 @@ class ScreenScanOverlayService : Service() {
     private val feedClient by lazy { MultiMarketFeedClient() }
     private val geminiVision by lazy { GeminiVisionAnalyzer() }
     private val historyRepo by lazy { SignalHistoryRepository(applicationContext) }
+    private val alertEngine by lazy { LiveAlertEngine(applicationContext) }
+    private val pushTracker = FormingCandlePushTracker()
+    private val zoneMemory = KeyLevelZoneMemory()
+
+    private var cachedHistory: List<TrackedSignalRecord> = emptyList()
 
     private var windowManager: WindowManager? = null
     private var mediaProjection: MediaProjection? = null
@@ -111,18 +122,24 @@ class ScreenScanOverlayService : Service() {
     private var bubbleBg: GradientDrawable? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
 
-    // Tap-to-expand detailed info card
-    private var detailCardView: LinearLayout? = null
+    // Tap-to-expand scrollable detailed info card
+    private var detailCardRoot: LinearLayout? = null
     private var cardBg: GradientDrawable? = null
     private var hdrPairTv: TextView? = null
     private var hdrAiTv: TextView? = null
+    private var soundBtnTv: TextView? = null
     private var heroVerdictTv: TextView? = null
     private var heroWinTv: TextView? = null
-    private var entryPriceTv: TextView? = null
+    private var entryTimerTv: TextView? = null
+    private var tfChips = mutableMapOf<LiveTimeframeSlot, TextView>()
+    private var pushTv: TextView? = null
+    private var keyZoneTv: TextView? = null
+    private var proStratTv: TextView? = null
+    private var devilTv: TextView? = null
+    private var coachTv: TextView? = null
     private var conditionTv: TextView? = null
     private var intentTv: TextView? = null
     private var reasonTv: TextView? = null
-    private var tfChips = mutableMapOf<LiveTimeframeSlot, TextView>()
     private var aiScanBtnTv: TextView? = null
     private var trackBtnTv: TextView? = null
     private var autoToggleTv: TextView? = null
@@ -136,7 +153,7 @@ class ScreenScanOverlayService : Service() {
     private var autoScanJob: Job? = null
     private var autoLiveEnabled = true
 
-    // Live Multi-Timeframe Memory & smoothing
+    // Live Multi-Timeframe Memory, previous frame & smoothing
     private val recentDirections = ArrayDeque<SignalDirection>()
     private val tfSlots = mutableMapOf<LiveTimeframeSlot, TimeframeScanEntry>()
     private var activeSlot: LiveTimeframeSlot = LiveTimeframeSlot.M1
@@ -145,8 +162,12 @@ class ScreenScanOverlayService : Service() {
     private var lastOcrPrice = ""
     private var lastOcrPriceVal = 0.0
     private var lastOcrPayout: Int? = null
+    private var lastTimerSec: Int? = null
     private var lastDecimals = 5
     private var scanCounter = 0
+
+    // Keep previous frame bitmap so Gemini sees BEFORE -> NOW candle movement!
+    private var previousFrameForSeq: Bitmap? = null
 
     // Background 30-strategy & Gemini Vision state
     private var cachedQuantReport: MarketAnalysisReport? = null
@@ -170,6 +191,11 @@ class ScreenScanOverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createNotificationChannel()
+        serviceScope.launch {
+            historyRepo.historyFlow.collect { list ->
+                cachedHistory = list
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -205,13 +231,15 @@ class ScreenScanOverlayService : Service() {
         }
 
         runCatching {
+            alertEngine.alertsEnabled = _alertsEnabled.value
             setupProjection(resultCode, resultData)
             showFloatingLogoBubble()
             _isRunning.value = true
             _liveSnapshot.value = LiveScanSnapshot(
                 isRunning = true,
                 isAutoLive = startAutoLive,
-                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ স্ক্যান শুরু হচ্ছে…",
+                alertsEnabled = _alertsEnabled.value,
+                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ v4.0 স্ক্যান শুরু হচ্ছে…",
             )
             if (startAutoLive) {
                 enableAutoLiveLoop()
@@ -259,29 +287,25 @@ class ScreenScanOverlayService : Service() {
         )
     }
 
-    /**
-     * Compact draggable logo bubble displaying live UP ▲ / DOWN ▼ / WAIT + Win Rate %.
-     * Tap toggles the detailed Multi-Timeframe + Entry Price + Gemini AI HUD card!
-     */
     private fun showFloatingLogoBubble() {
         removeFloatingViews()
         val wm = windowManager ?: return
 
         val params = WindowManager.LayoutParams(
-            dp(64),
-            dp(64),
+            dp(68),
+            dp(68),
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = dp(10)
-            y = dp(120)
+            y = dp(116)
         }
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#E60D1321"))
+            setColor(Color.parseColor("#EB0D1321"))
             setStroke(dp(3), Color.parseColor("#F5B700"))
         }
         bubbleBg = bg
@@ -290,8 +314,8 @@ class ScreenScanOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             background = bg
-            elevation = dp(10).toFloat()
-            contentDescription = "SignalPulse Live UP/DOWN Scanner Logo"
+            elevation = dp(12).toFloat()
+            contentDescription = "SignalPulse Live UP/DOWN Pro Scanner Logo"
         }
 
         val arrowTv = TextView(this).apply {
@@ -305,9 +329,9 @@ class ScreenScanOverlayService : Service() {
         bubbleArrowTv = arrowTv
 
         val subTv = TextView(this).apply {
-            text = "LIVE"
+            text = "v4 LIVE"
             setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -360,9 +384,17 @@ class ScreenScanOverlayService : Service() {
             removeDetailCard()
         } else {
             showDetailCard()
-            // Sync immediately with latest snapshot
             renderDetailCard(_liveSnapshot.value)
         }
+    }
+
+    private fun toggleAlerts() {
+        val next = !_alertsEnabled.value
+        _alertsEnabled.value = next
+        alertEngine.alertsEnabled = next
+        val cur = _liveSnapshot.value.copy(alertsEnabled = next)
+        _liveSnapshot.value = cur
+        soundBtnTv?.text = if (next) "🔊" else "🔇"
     }
 
     private fun enableAutoLiveLoop() {
@@ -370,7 +402,7 @@ class ScreenScanOverlayService : Service() {
         _isAutoLive.value = true
         autoScanJob?.cancel()
         autoScanJob = serviceScope.launch {
-            delay(450L)
+            delay(400L)
             while (isActive && autoLiveEnabled) {
                 triggerScanFrame(forcedSlot = null, forceGemini = false)
                 delay(AUTO_SCAN_INTERVAL_MS)
@@ -399,11 +431,13 @@ class ScreenScanOverlayService : Service() {
         if (isScanning && !forceGemini) return
         if (forcedSlot != null) activeSlot = forcedSlot
         isScanning = true
+        alertEngine.alertsEnabled = _alertsEnabled.value
         _liveSnapshot.value = _liveSnapshot.value.copy(isScanning = true)
         renderBubble(_liveSnapshot.value)
 
         serviceScope.launch {
             var frameForGemini: Bitmap? = null
+            var prevForGemini: Bitmap? = null
             try {
                 val frame = captureCurrentFrame()
                 if (frame == null) {
@@ -417,7 +451,8 @@ class ScreenScanOverlayService : Service() {
                 }
 
                 scanCounter++
-                val shouldRunOcr = forceGemini || forcedSlot != null || scanCounter == 1 || scanCounter % 2 == 0
+                // Run OCR on every scan when timer isn't locked or every 2nd tick for snappy sniper countdown
+                val shouldRunOcr = forceGemini || forcedSlot != null || scanCounter <= 2 || scanCounter % 2 == 0
                 if (shouldRunOcr) {
                     val ocr = withContext(Dispatchers.Default) {
                         runCatching { ChartOcrEngine.extractChartData(frame) }.getOrNull()
@@ -431,6 +466,7 @@ class ScreenScanOverlayService : Service() {
                             lastDecimals = ocr.detectedPrice.substringAfter('.', "").length.coerceIn(2, 5)
                         }
                         if (ocr.payoutPct != null) lastOcrPayout = ocr.payoutPct
+                        if (ocr.candleTimerSec != null) lastTimerSec = ocr.candleTimerSec
                         if (forcedSlot == null) {
                             LiveTimeframeSlot.fromOcrCode(ocr.timeframeCode)?.let { detected ->
                                 activeSlot = detected
@@ -440,9 +476,9 @@ class ScreenScanOverlayService : Service() {
                 }
 
                 val scan = ChartVisualPixelAnalyzer.analyze(frame, ChartCropMode.FULL_APP)
-
-                // Store into active timeframe slot memory (1H / 5M / 1M / 5S)
                 val now = System.currentTimeMillis()
+
+                // 1) Store into multi-timeframe slot memory (1H / 5M / 1M / 5S)
                 if (scan.hasValidChart) {
                     tfSlots[activeSlot] = TimeframeScanEntry(
                         slot = activeSlot,
@@ -457,18 +493,41 @@ class ScreenScanOverlayService : Service() {
                     )
                 }
 
-                // 3-frame rolling smoothing on active frame
+                // 2) Forming candle real Buyer/Seller push tracker
+                val pushResult = pushTracker.recordAndEvaluate(lastOcrPriceVal, scan, now)
+
+                // 3) Key Level Demand/Supply Zone Memory + Round Number detector
+                val keyZones = zoneMemory.observeAndAnalyze(lastOcrPair, lastOcrPriceVal, lastDecimals, scan, now)
+
+                // 4) 3-frame rolling smoothing
                 recentDirections.addLast(scan.direction)
                 while (recentDirections.size > 3) recentDirections.removeFirst()
                 val smoothedActive = computeSmoothedDirection(recentDirections)
                 val stabilityCount = recentDirections.count { it == smoothedActive }
 
-                // Refresh 30-strategy local quantitative cross-check in background when pair matches
+                // 5) Background 30-strategy calibration
                 maybeRefreshQuantContext(now)
 
                 val isOtc = lastOcrPair.contains("OTC", ignoreCase = true)
                 val session = MarketRiskGuards.evaluateSessionAndNews(isOtc = isOtc, nowMs = now)
                 val payoutBlocked = lastOcrPayout != null && lastOcrPayout!! in 10..79
+
+                val h1Dir = tfSlots[LiveTimeframeSlot.H1]?.takeIf { it.isFresh(now) }?.direction
+                val m5Dir = tfSlots[LiveTimeframeSlot.M5]?.takeIf { it.isFresh(now) }?.direction
+                val h1m5Conflict = h1Dir != null && m5Dir != null &&
+                    h1Dir != SignalDirection.WAIT_HOLD &&
+                    m5Dir != SignalDirection.WAIT_HOLD &&
+                    h1Dir != m5Dir
+
+                // 6) 7 Proven 1-Minute Pro Strategies
+                val proEval = OneMinuteProStrategies.evaluate(
+                    scan = scan,
+                    push = pushResult,
+                    zones = keyZones,
+                    h1Dir = h1Dir,
+                    m5Dir = m5Dir,
+                    quant = cachedQuantReport,
+                )
 
                 val quantSummary = cachedQuantReport?.let { q ->
                     "৩০-স্ট্র্যাটেজি: ${q.direction.labelEn} (BUY ${q.buyCount}/SELL ${q.sellCount})"
@@ -488,33 +547,81 @@ class ScreenScanOverlayService : Service() {
                     nowMs = now,
                 )
 
+                // Combine fusion + 1m pro strategy + live forming push
+                val preFilterDir = when {
+                    payoutBlocked || session.isNewsRiskWindow -> SignalDirection.WAIT_HOLD
+                    fusion.direction != SignalDirection.WAIT_HOLD && proEval.suggestedDirection == fusion.direction -> fusion.direction
+                    fusion.direction != SignalDirection.WAIT_HOLD -> fusion.direction
+                    proEval.matchedCount >= 3 && proEval.suggestedDirection != SignalDirection.WAIT_HOLD -> proEval.suggestedDirection
+                    else -> SignalDirection.WAIT_HOLD
+                }
+
+                // 7) Mandatory Devil's Advocate Self-Critique ("কেন লস হতে পারে?")
+                val devil = DevilsAdvocateFilter.critique(
+                    proposedDir = preFilterDir,
+                    scan = scan,
+                    push = pushResult,
+                    zones = keyZones,
+                    payoutBlocked = payoutBlocked,
+                    newsBlocked = session.isNewsRiskWindow,
+                    h1m5Conflict = h1m5Conflict,
+                )
+
+                // 8) Sniper Candle-Close Timer & Pair Performance Coach
+                val timerEval = SniperTimerEvaluator.evaluate(lastTimerSec)
+                val pairCoach = PairPerformanceCoach.evaluate(lastOcrPair, cachedHistory)
+
                 val hasFirebase = runCatching { FirebaseApp.getApps(applicationContext).isNotEmpty() }.getOrDefault(false)
                 val shouldRunGemini = hasFirebase && !isGeminiRunning &&
                     (forceGemini || (now - lastGeminiRunMs) >= GEMINI_AUTO_INTERVAL_MS)
 
                 if (shouldRunGemini) {
-                    // Copy frame before recycling so Gemini Vision can analyze asynchronously without blocking live ticks
                     frameForGemini = frame.copy(Bitmap.Config.ARGB_8888, false)
+                    prevForGemini = previousFrameForSeq?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
                 }
+
+                // Keep compact copy as previous frame for next BEFORE -> NOW sequence comparison
+                previousFrameForSeq?.recycle()
+                previousFrameForSeq = Bitmap.createScaledBitmap(frame, (frame.width / 2).coerceAtLeast(160), (frame.height / 2).coerceAtLeast(240), true)
                 frame.recycle()
 
-                // Fuse Gemini's most recent verdict if fresh (< 45s)
                 val geminiFresh = lastGeminiRunMs > 0L && (now - lastGeminiRunMs) <= 45_000L
                 val finalDir = when {
-                    payoutBlocked || session.isNewsRiskWindow -> SignalDirection.WAIT_HOLD
-                    geminiFresh && lastGeminiDir != null && lastGeminiDir == fusion.direction -> fusion.direction
-                    geminiFresh && lastGeminiDir != null && lastGeminiDir != SignalDirection.WAIT_HOLD && fusion.direction == SignalDirection.WAIT_HOLD -> lastGeminiDir!!
-                    else -> fusion.direction
+                    payoutBlocked || session.isNewsRiskWindow || devil.vetoToWait -> SignalDirection.WAIT_HOLD
+                    geminiFresh && lastGeminiDir != null && lastGeminiDir == preFilterDir -> preFilterDir
+                    geminiFresh && lastGeminiDir == SignalDirection.WAIT_HOLD && devil.blockersBn.isNotEmpty() -> SignalDirection.WAIT_HOLD
+                    else -> preFilterDir
                 }
-                val finalWin = when {
-                    payoutBlocked || session.isNewsRiskWindow -> minOf(45, fusion.winRatePct)
-                    geminiFresh && lastGeminiConf != null -> ((fusion.winRatePct * 0.5f) + (lastGeminiConf!! * 0.5f)).toInt().coerceIn(40, 91)
-                    else -> fusion.winRatePct
+
+                val boostedWin = when (finalDir) {
+                    SignalDirection.CALL_BUY, SignalDirection.PUT_SELL -> {
+                        var w = fusion.winRatePct
+                        if (proEval.suggestedDirection == finalDir) w += proEval.matchedCount.coerceAtMost(4)
+                        if ((finalDir == SignalDirection.CALL_BUY && pushResult.state == CandlePushState.BUYER_PUSH_UP) ||
+                            (finalDir == SignalDirection.PUT_SELL && pushResult.state == CandlePushState.SELLER_PUSH_DOWN)
+                        ) w += 3
+                        if (pairCoach.isRiskyPair) w -= 6
+                        if (geminiFresh && lastGeminiConf != null) w = ((w * 0.52f) + (lastGeminiConf!! * 0.48f)).toInt()
+                        w.coerceIn(54, 91)
+                    }
+                    SignalDirection.WAIT_HOLD -> minOf(50, fusion.winRatePct)
                 }
+
                 val next1mText = when (finalDir) {
                     SignalDirection.CALL_BUY -> "নেক্সট ১ মিনিট: UP (BUY) ▲"
                     SignalDirection.PUT_SELL -> "নেক্সট ১ মিনিট: DOWN (SELL) ▼"
-                    SignalDirection.WAIT_HOLD -> "নেক্সট ১ মিনিট: WAIT / NO TRADE"
+                    SignalDirection.WAIT_HOLD -> if (devil.vetoToWait) "লস-ফিল্টার: NO TRADE 🚫" else "নেক্সট ১ মিনিট: WAIT"
+                }
+
+                val richGeminiContext = buildString {
+                    appendLine(fusion.contextForGemini)
+                    appendLine("Forming candle push: ${pushResult.state.labelBn} — ${pushResult.detailBn}")
+                    appendLine("Key levels: ${keyZones.summaryBn} | ${keyZones.buyerZoneNoteBn} | ${keyZones.sellerZoneNoteBn}")
+                    appendLine("Round Number: ${keyZones.roundNumberNoteBn}")
+                    appendLine("1M Pro Strategies: ${proEval.summaryBn}")
+                    appendLine("Devil's Advocate check: ${devil.questionAnswerBn}")
+                    if (timerEval.seconds != null) appendLine("Broker candle timer: ${timerEval.seconds}s remaining (${timerEval.urgency.name})")
+                    if (pairCoach.totalSettled >= 2) appendLine("User history on pair: ${pairCoach.noteBn}")
                 }
 
                 val snap = LiveScanSnapshot(
@@ -529,7 +636,7 @@ class ScreenScanOverlayService : Service() {
                     payoutPct = lastOcrPayout,
                     direction = finalDir,
                     next1mLabelBn = next1mText,
-                    winRatePct = finalWin,
+                    winRatePct = boostedWin,
                     marketConditionBn = fusion.marketConditionBn,
                     marketIntentBn = fusion.marketIntentBn,
                     reasonBn = if (geminiFresh && lastGeminiNoteBn.isNotBlank()) {
@@ -537,13 +644,12 @@ class ScreenScanOverlayService : Service() {
                     } else {
                         fusion.summaryReasonBn
                     },
-                    riskWarningBn = session.newsWarningBn
-                        ?: if (payoutBlocked) "পেআউট $lastOcrPayout% — নিরাপদ নয় (৮০%+ চাই)" else scan.riskReasonsBn.firstOrNull(),
+                    riskWarningBn = devil.blockersBn.firstOrNull() ?: session.newsWarningBn ?: scan.riskReasonsBn.firstOrNull(),
                     engineBadgeBn = when {
-                        geminiFresh && lastGeminiAligned -> "Gemini AI + Multi-TF"
-                        cachedQuantReport != null -> "Multi-TF + 30 Strat"
-                        hasFirebase -> "Gemini Ready + Multi-TF"
-                        else -> "Multi-TF Vision Engine"
+                        geminiFresh && lastGeminiAligned -> "Gemini v4 + Multi-TF"
+                        cachedQuantReport != null -> "Brain v4 + 30 Strat"
+                        hasFirebase -> "Gemini v4 Ready"
+                        else -> "Price Action Brain v4"
                     },
                     slots = tfSlots.toMap(),
                     quantSummaryBn = quantSummary,
@@ -551,24 +657,52 @@ class ScreenScanOverlayService : Service() {
                     decimals = lastDecimals,
                     stabilityLabel = "$stabilityCount/${recentDirections.size}",
                     geminiAligned = geminiFresh && lastGeminiAligned,
+                    pushState = pushResult.state,
+                    pushLabelBn = pushResult.state.labelBn + if (pushResult.deltaPriceText.isNotBlank()) " (${pushResult.deltaPriceText})" else "",
+                    pushDetailBn = pushResult.detailBn,
+                    keyLevelsBn = keyZones.summaryBn,
+                    buyerZoneNoteBn = keyZones.buyerZoneNoteBn,
+                    sellerZoneNoteBn = keyZones.sellerZoneNoteBn,
+                    roundNumberNoteBn = keyZones.roundNumberNoteBn,
+                    proStrategiesBn = proEval.summaryBn,
+                    matchedProCount = proEval.matchedCount,
+                    devilsAdvocateBn = devil.questionAnswerBn,
+                    devilsVetoed = devil.vetoToWait,
+                    timerSeconds = timerEval.seconds,
+                    timerUrgency = timerEval.urgency,
+                    timerLabelBn = timerEval.labelBn,
+                    pairCoachNoteBn = pairCoach.noteBn,
+                    pairCoachRisky = pairCoach.isRiskyPair,
+                    alertsEnabled = _alertsEnabled.value,
                 )
 
                 _liveSnapshot.value = snap
                 renderBubble(snap)
                 renderDetailCard(snap)
 
+                // 9) Fire tactile vibration / voice cue with smart deduplication
+                alertEngine.onLiveSignal(
+                    direction = finalDir,
+                    winRatePct = boostedWin,
+                    timerUrgency = timerEval.urgency,
+                    vetoedToWait = devil.vetoToWait,
+                )
+
                 if (frameForGemini != null) {
                     launchGeminiDeepAnalysis(
-                        bmp = frameForGemini,
+                        nowBmp = frameForGemini,
+                        prevBmp = prevForGemini,
                         scan = scan,
-                        multiTfContext = fusion.contextForGemini,
+                        multiTfContext = richGeminiContext,
                         session = session,
                     )
                     frameForGemini = null
+                    prevForGemini = null
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Live scan tick failed", e)
                 frameForGemini?.recycle()
+                prevForGemini?.recycle()
             } finally {
                 isScanning = false
                 val cur = _liveSnapshot.value.copy(isScanning = false)
@@ -579,7 +713,8 @@ class ScreenScanOverlayService : Service() {
     }
 
     private fun launchGeminiDeepAnalysis(
-        bmp: Bitmap,
+        nowBmp: Bitmap,
+        prevBmp: Bitmap?,
         scan: VisualCandleScanResult,
         multiTfContext: String,
         session: com.example.core.MarketSessionRiskReport,
@@ -590,7 +725,7 @@ class ScreenScanOverlayService : Service() {
             try {
                 val report = geminiVision.analyzeChartImage(
                     context = applicationContext,
-                    bitmap = bmp,
+                    bitmap = nowBmp,
                     broker = Broker.QUOTEX,
                     timeframe = TimeframeOption.M1,
                     ocrData = lastOcrData,
@@ -602,24 +737,40 @@ class ScreenScanOverlayService : Service() {
                     sessionGuard = session,
                     payoutOverridePct = lastOcrPayout,
                     extraMultiTfContext = multiTfContext,
+                    previousFrameBitmap = prevBmp,
                 )
                 lastGeminiDir = report.direction
                 lastGeminiConf = report.confidencePct
                 lastGeminiAligned = !report.usedOcrOnlyFallback
-                lastGeminiNoteBn = report.whyDecisionBodyBn.ifBlank { report.summaryBn }.take(150)
+                lastGeminiNoteBn = report.whyDecisionBodyBn.ifBlank { report.summaryBn }.take(180)
 
                 val cur = _liveSnapshot.value
+                val mergedDir = when {
+                    cur.devilsVetoed -> SignalDirection.WAIT_HOLD
+                    report.direction == SignalDirection.WAIT_HOLD && cur.direction != SignalDirection.WAIT_HOLD -> SignalDirection.WAIT_HOLD
+                    report.direction != SignalDirection.WAIT_HOLD -> report.direction
+                    else -> cur.direction
+                }
                 val updated = cur.copy(
                     isGeminiRunning = false,
                     geminiAligned = lastGeminiAligned,
-                    direction = if (report.direction != SignalDirection.WAIT_HOLD || cur.direction == SignalDirection.WAIT_HOLD) report.direction else cur.direction,
-                    winRatePct = ((cur.winRatePct * 0.45f) + (report.confidencePct * 0.55f)).toInt().coerceIn(38, 91),
+                    direction = mergedDir,
+                    next1mLabelBn = when (mergedDir) {
+                        SignalDirection.CALL_BUY -> "নেক্সট ১ মিনিট: UP (BUY) ▲"
+                        SignalDirection.PUT_SELL -> "নেক্সট ১ মিনিট: DOWN (SELL) ▼"
+                        SignalDirection.WAIT_HOLD -> if (cur.devilsVetoed) "লস-ফিল্টার: NO TRADE 🚫" else "নেক্সট ১ মিনিট: WAIT"
+                    },
+                    winRatePct = if (mergedDir == SignalDirection.WAIT_HOLD) {
+                        minOf(50, report.confidencePct)
+                    } else {
+                        ((cur.winRatePct * 0.45f) + (report.confidencePct * 0.55f)).toInt().coerceIn(50, 91)
+                    },
                     reasonBn = "Gemini AI: $lastGeminiNoteBn",
                     entryPriceText = if (report.exactPrice > 0.0) {
                         "%.${lastDecimals}f".format(report.exactPrice)
                     } else cur.entryPriceText,
                     entryPriceValue = if (report.exactPrice > 0.0) report.exactPrice else cur.entryPriceValue,
-                    engineBadgeBn = if (lastGeminiAligned) "Gemini AI + Multi-TF" else "Multi-TF + 30 Strat",
+                    engineBadgeBn = if (lastGeminiAligned) "Gemini v4 + Multi-TF" else "Brain v4 + 30 Strat",
                 )
                 _liveSnapshot.value = updated
                 renderBubble(updated)
@@ -627,7 +778,8 @@ class ScreenScanOverlayService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "Gemini overlay analysis failed", e)
             } finally {
-                bmp.recycle()
+                nowBmp.recycle()
+                prevBmp?.recycle()
                 isGeminiRunning = false
                 _liveSnapshot.value = _liveSnapshot.value.copy(isGeminiRunning = false)
                 renderDetailCard(_liveSnapshot.value)
@@ -708,7 +860,7 @@ class ScreenScanOverlayService : Service() {
             expiresAtMs = now + 60_000L,
             status = TradeStatus.PENDING,
             geminiAligned = snap.geminiAligned,
-            noteBn = "লাইভ স্ক্যান (${snap.activeSlot.code}): ${snap.marketConditionBn.take(50)}",
+            noteBn = "v4 (${snap.activeSlot.code}, ${snap.matchedProCount}/7): ${snap.pushLabelBn.take(40)}",
             decimals = snap.decimals,
         )
         serviceScope.launch {
@@ -727,6 +879,10 @@ class ScreenScanOverlayService : Service() {
         val bg = bubbleBg ?: return
 
         val (dirText, strokeHex, fillHex, textHex) = when {
+            snap.timerUrgency == TimerUrgency.ENTER_NOW && snap.direction == SignalDirection.CALL_BUY ->
+                listOf("▲ GO", "#34D399", "#F5064E3B", "#6EE7B7")
+            snap.timerUrgency == TimerUrgency.ENTER_NOW && snap.direction == SignalDirection.PUT_SELL ->
+                listOf("▼ GO", "#FB7185", "#F57F1D1D", "#FECDD3")
             snap.direction == SignalDirection.CALL_BUY ->
                 listOf("▲ UP", "#34D399", "#E6062E22", "#34D399")
             snap.direction == SignalDirection.PUT_SELL ->
@@ -737,43 +893,47 @@ class ScreenScanOverlayService : Service() {
 
         arrow.text = if (snap.isScanning) "$dirText…" else dirText
         arrow.setTextColor(Color.parseColor(textHex))
-        sub.text = if (snap.winRatePct > 0) "${snap.winRatePct}%" else "TAP"
+        sub.text = buildString {
+            if (snap.winRatePct > 0) append("${snap.winRatePct}%") else append("TAP")
+            if (snap.timerSeconds != null) append(" :${"%02d".format(snap.timerSeconds)}")
+        }
         bg.setColor(Color.parseColor(fillHex))
         bg.setStroke(dp(3), Color.parseColor(strokeHex))
     }
 
     private fun showDetailCard() {
         val wm = windowManager ?: return
-        if (detailCardView != null) return
+        if (detailCardRoot != null) return
         isCardExpanded = true
 
+        val maxH = (resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(dp(300))
         val params = WindowManager.LayoutParams(
-            dp(316),
+            dp(322),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(40)
+            y = dp(36)
         }
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16).toFloat()
-            setColor(Color.parseColor("#F00A0F1A"))
+            setColor(Color.parseColor("#F20A0F1A"))
             setStroke(dp(2), Color.parseColor("#22D3EE"))
         }
         cardBg = bg
 
-        val card = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = bg
-            elevation = dp(12).toFloat()
+            elevation = dp(14).toFloat()
         }
 
-        // Row 1: Pair + AI Badge + Minimize
+        // Row 1: Pair + AI Badge + Sound Toggle + Minimize
         val hdrRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -788,9 +948,9 @@ class ScreenScanOverlayService : Service() {
         hdrPairTv = pairTv
 
         val aiTv = TextView(this).apply {
-            text = "Multi-TF"
+            text = "Brain v4"
             setTextColor(Color.parseColor("#22D3EE"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(6), dp(2), dp(6), dp(2))
             background = GradientDrawable().apply {
@@ -800,28 +960,47 @@ class ScreenScanOverlayService : Service() {
         }
         hdrAiTv = aiTv
 
+        val sndTv = TextView(this).apply {
+            text = if (_alertsEnabled.value) "🔊" else "🔇"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener { toggleAlerts() }
+        }
+        soundBtnTv = sndTv
+
         val minBtn = TextView(this).apply {
-            text = "  —  "
+            text = " — "
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6), 0, 0, 0)
+            setPadding(dp(4), 0, 0, 0)
             setOnClickListener { removeDetailCard() }
         }
         hdrRow.addView(pairTv)
         hdrRow.addView(aiTv)
+        hdrRow.addView(sndTv)
         hdrRow.addView(minBtn)
 
-        // Row 2: Next 1m UP/DOWN + Big Win Rate %
+        // Scrollable Body so it never clips on short screens
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            isVerticalScrollBarEnabled = false
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        scroll.addView(body)
+
+        // Hero Next 1m UP/DOWN + Big Win Rate %
         val heroRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(2))
         }
         val verdictTv = TextView(this).apply {
             text = "নেক্সট ১ মিনিট: WAIT"
             setTextColor(Color.parseColor("#F5B700"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -838,21 +1017,20 @@ class ScreenScanOverlayService : Service() {
         heroRow.addView(verdictTv)
         heroRow.addView(winTv)
 
-        // Row 3: Entry Price
-        val entryTv = TextView(this).apply {
-            text = "Entry প্রাইস: স্ক্যান হচ্ছে…"
+        val eTimerTv = TextView(this).apply {
+            text = "Entry: স্ক্যান হচ্ছে…"
             setTextColor(Color.parseColor("#F5B700"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(2), 0, dp(4))
         }
-        entryPriceTv = entryTv
+        entryTimerTv = eTimerTv
 
-        // Row 4: Multi-Timeframe interactive memory bar (1H | 5M | 1M | 5S)
+        // Multi-Timeframe interactive memory bar (1H | 5M | 1M | 5S)
         val tfRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(2), 0, dp(6))
+            setPadding(0, dp(2), 0, dp(5))
         }
         tfChips.clear()
         LiveTimeframeSlot.entries.forEach { slot ->
@@ -860,11 +1038,11 @@ class ScreenScanOverlayService : Service() {
                 text = "${slot.code} ·"
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#CBD5E1"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                setPadding(dp(4), dp(5), dp(4), dp(5))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = if (slot != LiveTimeframeSlot.S5) dp(5) else 0
+                    marginEnd = if (slot != LiveTimeframeSlot.S5) dp(4) else 0
                 }
                 background = GradientDrawable().apply {
                     cornerRadius = dp(8).toFloat()
@@ -877,37 +1055,47 @@ class ScreenScanOverlayService : Service() {
             tfRow.addView(chip)
         }
 
-        // Row 5: Market Condition + Intent + Reason
-        val condTv = TextView(this).apply {
-            text = "কন্ডিশন: পর্যবেক্ষণ চলছে…"
-            setTextColor(Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
+        val pTv = makeInfoLine("#38BDF8", bold = true)
+        pushTv = pTv
+        val zTv = makeInfoLine("#FDE68A", bold = false)
+        keyZoneTv = zTv
+        val prTv = makeInfoLine("#A7F3D0", bold = true)
+        proStratTv = prTv
+        val dvTv = makeInfoLine("#FDA4AF", bold = true)
+        devilTv = dvTv
+        val cchTv = makeInfoLine("#C4B5FD", bold = false)
+        coachTv = cchTv
+        val condTv = makeInfoLine("#38BDF8", bold = true)
         conditionTv = condTv
-
-        val intTv = TextView(this).apply {
-            text = ""
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            maxLines = 3
-            setPadding(0, dp(2), 0, dp(3))
-        }
+        val intTv = makeInfoLine("#E2E8F0", bold = false)
         intentTv = intTv
-
-        val rsnTv = TextView(this).apply {
-            text = ""
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            maxLines = 3
-        }
+        val rsnTv = makeInfoLine("#94A3B8", bold = false)
         reasonTv = rsnTv
 
-        // Row 6: Actions (AI স্ক্যান | ট্র্যাক | পজ/চালু | বন্ধ)
+        body.addView(heroRow)
+        body.addView(eTimerTv)
+        body.addView(tfRow)
+        body.addView(pTv)
+        body.addView(zTv)
+        body.addView(prTv)
+        body.addView(dvTv)
+        body.addView(cchTv)
+        body.addView(condTv)
+        body.addView(intTv)
+        body.addView(rsnTv)
+
+        // Clamp scroll height naturally for smaller screens
+        scroll.post {
+            if (scroll.height > maxH) {
+                scroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH)
+            }
+        }
+
+        // Bottom Actions (AI স্ক্যান | ট্র্যাক | পজ/চালু | বন্ধ)
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
 
         val aiBtn = makeChipButton("AI স্ক্যান", "#22D3EE") {
@@ -934,18 +1122,22 @@ class ScreenScanOverlayService : Service() {
         btnRow.addView(pauseBtn)
         btnRow.addView(stopBtn)
 
-        card.addView(hdrRow)
-        card.addView(heroRow)
-        card.addView(entryTv)
-        card.addView(tfRow)
-        card.addView(condTv)
-        card.addView(intTv)
-        card.addView(rsnTv)
-        card.addView(btnRow)
+        root.addView(hdrRow)
+        root.addView(scroll)
+        root.addView(btnRow)
 
-        detailCardView = card
-        wm.addView(card, params)
+        detailCardRoot = root
+        wm.addView(root, params)
     }
+
+    private fun makeInfoLine(colorHex: String, bold: Boolean): TextView =
+        TextView(this).apply {
+            setTextColor(Color.parseColor(colorHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(2), 0, dp(2))
+            maxLines = 2
+        }
 
     private fun makeChipButton(label: String, colorHex: String, onClick: () -> Unit): TextView =
         TextView(this).apply {
@@ -954,7 +1146,7 @@ class ScreenScanOverlayService : Service() {
             setTextColor(Color.parseColor(colorHex))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6), dp(7), dp(6), dp(7))
+            setPadding(dp(5), dp(7), dp(5), dp(7))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(4)
             }
@@ -967,7 +1159,7 @@ class ScreenScanOverlayService : Service() {
         }
 
     private fun renderDetailCard(snap: LiveScanSnapshot) {
-        if (detailCardView == null) return
+        if (detailCardRoot == null) return
         val accentHex = when (snap.direction) {
             SignalDirection.CALL_BUY -> "#34D399"
             SignalDirection.PUT_SELL -> "#FB7185"
@@ -980,15 +1172,41 @@ class ScreenScanOverlayService : Service() {
             if (snap.payoutPct != null) append(" · ${snap.payoutPct}%")
         }
         hdrAiTv?.text = if (snap.isGeminiRunning) "Gemini…" else snap.engineBadgeBn
+        soundBtnTv?.text = if (snap.alertsEnabled) "🔊" else "🔇"
+
         heroVerdictTv?.text = snap.next1mLabelBn
         heroVerdictTv?.setTextColor(Color.parseColor(accentHex))
         heroWinTv?.text = if (snap.winRatePct > 0) "${snap.winRatePct}%" else "—%"
         heroWinTv?.setTextColor(Color.parseColor(accentHex))
-        entryPriceTv?.text = when (snap.direction) {
-            SignalDirection.CALL_BUY -> "BUY Entry প্রাইস: ${snap.entryPriceText}"
-            SignalDirection.PUT_SELL -> "SELL Entry প্রাইস: ${snap.entryPriceText}"
-            SignalDirection.WAIT_HOLD -> "বর্তমান প্রাইস: ${snap.entryPriceText}"
+
+        entryTimerTv?.text = buildString {
+            append(
+                when (snap.direction) {
+                    SignalDirection.CALL_BUY -> "BUY Entry: ${snap.entryPriceText}"
+                    SignalDirection.PUT_SELL -> "SELL Entry: ${snap.entryPriceText}"
+                    SignalDirection.WAIT_HOLD -> "প্রাইস: ${snap.entryPriceText}"
+                },
+            )
+            if (snap.timerLabelBn.isNotBlank()) append("  |  ${snap.timerLabelBn}")
         }
+
+        pushTv?.text = "পুশ: ${snap.pushLabelBn.ifBlank { "পর্যবেক্ষণ চলছে" }}"
+        pushTv?.setTextColor(
+            Color.parseColor(
+                when (snap.pushState) {
+                    CandlePushState.BUYER_PUSH_UP -> "#34D399"
+                    CandlePushState.SELLER_PUSH_DOWN -> "#FB7185"
+                    CandlePushState.EXHAUSTION_TRAP -> "#F59E0B"
+                    CandlePushState.NEUTRAL_FLOW -> "#94A3B8"
+                },
+            ),
+        )
+        keyZoneTv?.text = "জোন: ${snap.keyLevelsBn.ifBlank { "মাপছে…" }}"
+        proStratTv?.text = snap.proStrategiesBn.ifBlank { "৭টি ১M প্রো-লজিক যাচাই চলছে…" }
+        devilTv?.text = snap.devilsAdvocateBn.ifBlank { "সেল্ফ-চেক প্রস্তুত" }
+        coachTv?.text = snap.pairCoachNoteBn
+        coachTv?.visibility = if (snap.pairCoachNoteBn.isNotBlank()) View.VISIBLE else View.GONE
+
         conditionTv?.text = "কন্ডিশন: ${snap.marketConditionBn}"
         intentTv?.text = snap.marketIntentBn
         reasonTv?.text = snap.reasonBn.ifBlank { snap.riskWarningBn.orEmpty() }
@@ -1065,14 +1283,20 @@ class ScreenScanOverlayService : Service() {
 
     private fun removeDetailCard() {
         isCardExpanded = false
-        val v = detailCardView ?: return
+        val v = detailCardRoot ?: return
         runCatching { windowManager?.removeView(v) }
-        detailCardView = null
+        detailCardRoot = null
         hdrPairTv = null
         hdrAiTv = null
+        soundBtnTv = null
         heroVerdictTv = null
         heroWinTv = null
-        entryPriceTv = null
+        entryTimerTv = null
+        pushTv = null
+        keyZoneTv = null
+        proStratTv = null
+        devilTv = null
+        coachTv = null
         conditionTv = null
         intentTv = null
         reasonTv = null
@@ -1099,6 +1323,9 @@ class ScreenScanOverlayService : Service() {
         autoScanJob = null
         autoLiveEnabled = false
         _isAutoLive.value = false
+        previousFrameForSeq?.recycle()
+        previousFrameForSeq = null
+        pushTracker.reset()
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
@@ -1113,7 +1340,7 @@ class ScreenScanOverlayService : Service() {
     private fun stopOverlayCleanly() {
         _isRunning.value = false
         _isAutoLive.value = false
-        _liveSnapshot.value = LiveScanSnapshot(isRunning = false)
+        _liveSnapshot.value = LiveScanSnapshot(isRunning = false, alertsEnabled = _alertsEnabled.value)
         removeFloatingViews()
         releaseProjection()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1125,7 +1352,7 @@ class ScreenScanOverlayService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "SignalPulse Live Chart Scanner",
+                "SignalPulse Live Pro Scanner",
                 NotificationManager.IMPORTANCE_LOW,
             )
             nm.createNotificationChannel(ch)
@@ -1147,8 +1374,8 @@ class ScreenScanOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("SignalPulse Live AI স্ক্যানার চালু")
-            .setContentText("ভাসমান UP/DOWN লোগোতে ট্যাপ করে সম্পূর্ণ বিশ্লেষণ দেখুন।")
+            .setContentTitle("SignalPulse Live Brain v4.0 চালু")
+            .setContentText("ভাসমান UP/DOWN লোগোতে ট্যাপ করে সম্পূর্ণ AI রিপোর্ট দেখুন।")
             .setContentIntent(openIntent)
             .addAction(0, "বন্ধ করুন", stopIntent)
             .setOngoing(true)
@@ -1161,8 +1388,9 @@ class ScreenScanOverlayService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         _isAutoLive.value = false
-        _liveSnapshot.value = LiveScanSnapshot(isRunning = false)
+        _liveSnapshot.value = LiveScanSnapshot(isRunning = false, alertsEnabled = _alertsEnabled.value)
         serviceScope.cancel()
+        alertEngine.release()
         removeFloatingViews()
         releaseProjection()
         super.onDestroy()
@@ -1175,8 +1403,16 @@ class ScreenScanOverlayService : Service() {
         private val _isAutoLive = MutableStateFlow(false)
         val isAutoLive: StateFlow<Boolean> = _isAutoLive.asStateFlow()
 
+        private val _alertsEnabled = MutableStateFlow(true)
+        val alertsEnabled: StateFlow<Boolean> = _alertsEnabled.asStateFlow()
+
         private val _liveSnapshot = MutableStateFlow(LiveScanSnapshot())
         val liveSnapshot: StateFlow<LiveScanSnapshot> = _liveSnapshot.asStateFlow()
+
+        fun setAlertsEnabled(enabled: Boolean) {
+            _alertsEnabled.value = enabled
+            _liveSnapshot.value = _liveSnapshot.value.copy(alertsEnabled = enabled)
+        }
 
         fun start(context: Context, resultCode: Int, data: Intent, startAutoLive: Boolean = true) {
             val intent = Intent(context, ScreenScanOverlayService::class.java).apply {

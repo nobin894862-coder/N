@@ -108,6 +108,7 @@ object ChartOcrEngine {
         val candidates = mutableListOf<PriceCandidate>()
         var payoutPct: Int? = null
         var detectedTimeframe = ""
+        var candleTimerSec: Int? = null
         val pairHits = mutableListOf<String>()
 
         for (block in visionText.textBlocks) {
@@ -153,6 +154,24 @@ object ChartOcrEngine {
                     val quote = m.groupValues[2]
                     val otc = m.groupValues[3].isNotEmpty() || normalizedText.contains("OTC")
                     pairHits.add(if (otc) "$base/$quote (OTC)" else "$base/$quote")
+                }
+
+                // Candle-close countdown timer detection (e.g. 00:08, 00:42, 01:00)
+                if (candleTimerSec == null) {
+                    TIMER_REGEX.find(text)?.value?.let { rawTimer ->
+                        val parts = rawTimer.split(":")
+                        if (parts.size == 2) {
+                            val mm = parts[0].toIntOrNull()
+                            val ss = parts[1].toIntOrNull()
+                            if (mm == 0 && ss != null && ss in 0..59) candleTimerSec = ss
+                            else if (mm == 1 && ss == 0) candleTimerSec = 60
+                        } else if (parts.size == 3) {
+                            val hh = parts[0].toIntOrNull()
+                            val mm = parts[1].toIntOrNull()
+                            val ss = parts[2].toIntOrNull()
+                            if (hh == 0 && mm == 0 && ss != null && ss in 0..59) candleTimerSec = ss
+                        }
+                    }
                 }
 
                 // Skip lines containing % / $ / bonus / deposit / pure timers when extracting prices
@@ -244,6 +263,7 @@ object ChartOcrEngine {
             timeframeCode = detectedTimeframe,
             rawLineCount = allLines.size,
             axisCandidates = pool.map { it.value }.distinct().sorted().take(8),
+            candleTimerSec = candleTimerSec,
             summaryHintBn = hintBn,
         )
     }
