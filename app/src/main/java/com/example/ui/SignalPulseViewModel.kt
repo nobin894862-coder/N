@@ -143,6 +143,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
     private val _uiState = MutableStateFlow(SignalPulseUiState())
     val uiState: StateFlow<SignalPulseUiState> = _uiState.asStateFlow()
 
+    private val autoCheckAttempts = mutableMapOf<String, Int>()
+    private val lastAutoCheckMs = mutableMapOf<String, Long>()
+    private val inFlightChecks = mutableSetOf<String>()
+
     init {
         viewModelScope.launch {
             val ensuredToken = prefs.ensureLocalToken()
@@ -181,7 +185,21 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                _uiState.update { it.copy(nowMs = System.currentTimeMillis()) }
+                val now = System.currentTimeMillis()
+                _uiState.update { it.copy(nowMs = now) }
+                // Automatically settle expired PENDING trades (up to 3 attempts spaced 15s apart)
+                val pendingExpired = _uiState.value.history.filter { rec ->
+                    rec.status == TradeStatus.PENDING &&
+                        now >= rec.expiresAtMs &&
+                        rec.id !in inFlightChecks &&
+                        (autoCheckAttempts[rec.id] ?: 0) < 3 &&
+                        (now - (lastAutoCheckMs[rec.id] ?: 0L)) >= 15_000L
+                }
+                pendingExpired.take(2).forEach { rec ->
+                    autoCheckAttempts[rec.id] = (autoCheckAttempts[rec.id] ?: 0) + 1
+                    lastAutoCheckMs[rec.id] = now
+                    checkLiveOutcome(rec, isAuto = true)
+                }
             }
         }
     }
@@ -983,7 +1001,11 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update {
                 it.copy(
                     trackedIdsFromReports = it.trackedIdsFromReports + report.id,
-                    toastMessage = "${report.market.symbol} সিগন্যাল ট্র্যাকিংয়ে যুক্ত হয়েছে!",
+                    toastMessage = if (report.direction == SignalDirection.WAIT_HOLD) {
+                        "${report.market.symbol} WAIT হিসেবে সেভ হয়েছে (সময় শেষে অটো লাভ/লস হবে না)।"
+                    } else {
+                        "${report.market.symbol} ট্র্যাকিংয়ে যুক্ত — সময় শেষ হলে অটো লাভ/লস হবে ✓"
+                    },
                 )
             }
         }
@@ -1004,37 +1026,86 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun checkLiveOutcome(record: TrackedSignalRecord) {
-        val market = ALL_MARKETS.firstOrNull { it.id == record.marketId } ?: return
+    fun checkLiveOutcome(record: TrackedSignalRecord, isAuto: Boolean = false) {
+        if (record.id in inFlightChecks) return
+        val market = ALL_MARKETS.firstOrNull { it.id == record.marketId }
+            ?: ALL_MARKETS.firstOrNull { it.symbol.equals(record.marketSymbol, ignoreCase = true) }
+
+        // WAIT/NO TRADE signals have no entry direction — explain cleanly instead of pretending it's a win/loss
+        if (record.direction == SignalDirection.WAIT_HOLD) {
+            viewModelScope.launch {
+                val note = "WAIT সিগন্যাল (ট্রেড নেওয়ার নির্দেশ ছিল না) — চাইলে নিজে লাভ/লস দিন"
+                historyRepo.updateOutcome(record.id, TradeStatus.DRAW, record.exitPrice, note)
+                if (!isAuto) {
+                    _uiState.update {
+                        it.copy(toastMessage = "${record.marketSymbol}: WAIT সিগন্যাল অটো লাভ/লস হিসেবে গণনা হয় না।")
+                    }
+                }
+            }
+            return
+        }
+
+        val pip = market?.pipSize ?: when {
+            record.decimals <= 2 -> 0.1
+            record.decimals == 3 -> 0.01
+            else -> 0.0001
+        }
+        inFlightChecks.add(record.id)
+
         viewModelScope.launch {
             _uiState.update { it.copy(isCheckingLiveId = record.id) }
             try {
-                val res = feedClient.fetchLatestSpotPrice(market)
-                if (res.isFailure) {
-                    _uiState.update {
-                        it.copy(
-                            isCheckingLiveId = null,
-                            toastMessage = "লাইভ প্রাইস পাওয়া যায়নি — ম্যানুয়ালি লাভ/লস সিলেক্ট করতে পারেন।",
-                        )
+                // Prefer fresh in-phone broker bridge price (< 60s) for exact OTC settlement
+                val bridgeData = localBridgeServer.getDataForMarket(record.marketSymbol)
+                val bridgeFresh = bridgeData != null && (System.currentTimeMillis() - bridgeData.lastTickMs) < 60_000L
+                val livePrice: Double
+                val sourceTag: String
+                if (bridgeFresh && bridgeData != null) {
+                    livePrice = bridgeData.price
+                    sourceTag = "ব্রিজ"
+                } else if (market != null) {
+                    val res = feedClient.fetchLatestSpotPrice(market)
+                    if (res.isFailure) {
+                        if (!isAuto) {
+                            _uiState.update {
+                                it.copy(
+                                    isCheckingLiveId = null,
+                                    toastMessage = "লাইভ প্রাইস পাওয়া যায়নি — ম্যানুয়ালি লাভ/লস সিলেক্ট করুন।",
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                    livePrice = res.getOrThrow()
+                    sourceTag = if (market.isOtc) "স্পট প্রোক্সি" else "লাইভ"
+                } else {
+                    if (!isAuto) {
+                        _uiState.update {
+                            it.copy(
+                                isCheckingLiveId = null,
+                                toastMessage = "এই পেয়ারের লাইভ ফিড নেই — ম্যানুয়ালি লাভ/লস সিলেক্ট করুন।",
+                            )
+                        }
                     }
                     return@launch
                 }
-                val livePrice = res.getOrThrow()
+
                 val diff = livePrice - record.entryPrice
                 val status = when (record.direction) {
                     SignalDirection.CALL_BUY -> when {
-                        diff > market.pipSize * 0.1 -> TradeStatus.WIN
-                        diff < -market.pipSize * 0.1 -> TradeStatus.LOSS
+                        diff > pip * 0.05 -> TradeStatus.WIN
+                        diff < -pip * 0.05 -> TradeStatus.LOSS
                         else -> TradeStatus.DRAW
                     }
                     SignalDirection.PUT_SELL -> when {
-                        diff < -market.pipSize * 0.1 -> TradeStatus.WIN
-                        diff > market.pipSize * 0.1 -> TradeStatus.LOSS
+                        diff < -pip * 0.05 -> TradeStatus.WIN
+                        diff > pip * 0.05 -> TradeStatus.LOSS
                         else -> TradeStatus.DRAW
                     }
                     SignalDirection.WAIT_HOLD -> TradeStatus.DRAW
                 }
-                val note = "লাইভ চেক: ${record.entryPrice.formatPrice(record.decimals)} → ${livePrice.formatPrice(record.decimals)}"
+                val prefix = if (isAuto) "অটো চেক ($sourceTag)" else "চেক ($sourceTag)"
+                val note = "$prefix: ${record.entryPrice.formatPrice(record.decimals)} -> ${livePrice.formatPrice(record.decimals)}"
                 historyRepo.updateOutcome(record.id, status, livePrice, note)
                 _uiState.update {
                     it.copy(
@@ -1045,7 +1116,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                _uiState.update { it.copy(isCheckingLiveId = null) }
+                inFlightChecks.remove(record.id)
+                _uiState.update { state ->
+                    if (state.isCheckingLiveId == record.id) state.copy(isCheckingLiveId = null) else state
+                }
             }
         }
     }

@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -495,6 +496,7 @@ private fun HistoryRecordCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
                     color = TextMuted,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                     textAlign = TextAlign.End,
                 )
@@ -509,18 +511,26 @@ private fun HistoryRecordCard(
                     onClick = onCheckLive,
                     enabled = !isChecking,
                     modifier = Modifier
-                        .weight(1.2f)
+                        .weight(1.35f)
                         .height(48.dp)
                         .testTag("check_live_${record.id}"),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, CyanAiBright.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                 ) {
                     if (isChecking) {
                         CircularProgressIndicator(color = CyanAiBright, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     } else {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CyanAiBright, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("লাইভ চেক", color = CyanAiBright, fontSize = 12.sp)
+                        Text(
+                            text = "লাইভ চেক",
+                            color = CyanAiBright,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 Button(
