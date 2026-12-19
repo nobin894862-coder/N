@@ -1,0 +1,64 @@
+<resources>
+    <string name="app_name">SignalPulse AI</string>
+
+    <!-- Navigation -->
+    <string name="nav_analyze">বিশ্লেষণ</string>
+    <string name="nav_strategies">৩০ স্ট্র্যাটেজি</string>
+    <string name="nav_history">ফলাফল</string>
+    <string name="nav_guide">গাইড</string>
+
+    <!-- Welcome / Start Screen -->
+    <string name="welcome_badge">AI + ৩০ স্ট্র্যাটেজি প্রো ইঞ্জিন</string>
+    <string name="welcome_title">SignalPulse AI</string>
+    <string name="welcome_subtitle">ব্রোকার, টাইমফ্রেম এবং মার্কেট সিলেক্ট করে প্রো ট্রেডারদের মতো একদম নির্ভুল অ্যানালাইসিস করুন — Gemini AI ভেরিফিকেশনসহ।</string>
+    <string name="welcome_start_button">শুরু করুন (START)</string>
+    <string name="welcome_disclaimer">শুধুমাত্র শিক্ষামূলক ও মার্কেট বিশ্লেষণের জন্য। সরাসরি অটো-ট্রেড করা হয় না — ট্রেডিংয়ে ঝুঁকি রয়েছে।</string>
+
+    <!-- Analyze Wizard -->
+    <string name="analyze_title">মার্কেট অ্যানালাইসিস স্টুডিও</string>
+    <string name="analyze_step_broker">১. ব্রোকার সিলেক্ট করুন</string>
+    <string name="analyze_step_time">২. টাইমফ্রেম সিলেক্ট করুন</string>
+    <string name="analyze_step_market">৩. মার্কেট সিলেক্ট করুন</string>
+    <string name="analyze_start_button">Start Analysis</string>
+    <string name="analyze_running_title">গভীর অ্যানালাইসিস চলছে…</string>
+    <string name="analyze_reanalyze">নতুন অ্যানালাইসিস</string>
+    <string name="analyze_search_hint">মার্কেট খুঁজুন (যেমন EUR/USD, Gold, BTC)…</string>
+
+    <!-- Result Card -->
+    <string name="result_accuracy">এক্যুরেসি</string>
+    <string name="result_entry">এন্ট্রি পয়েন্ট</string>
+    <string name="result_stop_loss">স্টপ লস (SL)</string>
+    <string name="result_take_profit">টেক প্রফিট (TP)</string>
+    <string name="result_rr">রিস্ক : রিওয়ার্ড</string>
+    <string name="result_timeframe">টাইমফ্রেম</string>
+    <string name="result_broker">ব্রোকার</string>
+    <string name="result_gemini_title">Gemini AI ডুয়াল ভেরিফিকেশন</string>
+    <string name="result_strategies_title">৩০টি স্ট্র্যাটেজি কনফ্লুয়েন্স</string>
+    <string name="result_track_signal">সিগন্যাল ট্র্যাক করুন (Win/Loss)</string>
+    <string name="result_check_live">লাইভ রেজাল্ট চেক করুন</string>
+    <string name="result_mark_win">লাভ (WIN)</string>
+    <string name="result_mark_loss">লস (LOSS)</string>
+    <string name="result_later_entry_title">পরবর্তী এন্ট্রি প্ল্যান</string>
+
+    <!-- Strategies -->
+    <string name="strategies_title">৩০টি প্রো ট্রেডিং স্ট্র্যাটেজি</string>
+    <string name="strategies_subtitle">প্রতিটি অ্যানালাইসিসে ৩০টি ম্যাথ ও প্রাইস-অ্যাকশন স্ট্র্যাটেজি একসাথে কাজ করে</string>
+
+    <!-- History -->
+    <string name="history_title">সিগন্যাল ও Win/Loss ট্র্যাকার</string>
+    <string name="history_empty_title">এখনো কোনো সিগন্যাল ট্র্যাক হয়নি</string>
+    <string name="history_empty_body">মার্কেট বিশ্লেষণ শেষে \"সিগন্যাল ট্র্যাক করুন\" বাটনে চাপ দিলে এখানে লাভ/লস ফলাফল সংরক্ষিত থাকবে।</string>
+
+    <!-- Guide -->
+    <string name="guide_title">A-to-Z প্রো অ্যানালাইসিস গাইডলাইন</string>
+    <string name="guide_subtitle">ট্রেডিংয়ে ভুল কমিয়ে প্রফেশনাল ডিসিশন নেওয়ার সম্পূর্ণ নিয়মাবলী</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_hero_banner">SignalPulse AI dark candlestick hero artwork</string>
+    <string name="cd_market_photo">Selected market visual banner</string>
+    <string name="cd_back_home">Back to Start screen</string>
+    <string name="cd_clear_search">Clear market search</string>
+    <string name="cd_refresh_result">Refresh live market check</string>
+    <string name="cd_delete_history">Delete signal record</string>
+    <string name="cd_bridge_settings">Quotex bridge and source settings</string>
+</resources>

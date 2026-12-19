@@ -1,0 +1,622 @@
+package com.example.ui
+
+import android.app.Application
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.adapters.GeminiMarketVerifier
+import com.example.adapters.LocalBridgeServer
+import com.example.adapters.LocalBridgeSnapshot
+import com.example.adapters.MultiMarketFeedClient
+import com.example.core.ALL_MARKETS
+import com.example.core.Broker
+import com.example.core.LivePriceSourceQuote
+import com.example.core.MarketAnalysisCoordinator
+import com.example.core.MarketAnalysisReport
+import com.example.core.MarketCategory
+import com.example.core.MarketPair
+import com.example.core.ProPlaybookEngine
+import com.example.core.SignalDirection
+import com.example.core.Strategies30
+import com.example.core.TimeframeOption
+import com.example.core.TrackedSignalRecord
+import com.example.core.TradeStatus
+import com.example.core.UserBias
+import com.example.core.formatPrice
+import com.example.data.SignalHistoryRepository
+import com.example.data.SignalPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private const val TAG = "SignalPulseVM"
+
+enum class AnalyzeStage {
+    CONFIGURE,
+    RUNNING,
+    RESULTS,
+    ERROR,
+}
+
+data class AnalysisStepUi(
+    val titleBn: String,
+    val subtitleBn: String,
+    val done: Boolean = false,
+    val active: Boolean = false,
+)
+
+data class SignalPulseUiState(
+    val showWelcome: Boolean = true,
+    val selectedBroker: Broker = Broker.QUOTEX,
+    val selectedTimeframe: TimeframeOption = TimeframeOption.M1,
+    val selectedUserBias: UserBias = UserBias.NONE,
+    val selectedCategory: MarketCategory? = null,
+    val marketQuery: String = "",
+    val selectedMarketIds: Set<String> = setOf("EURUSD"),
+    val bridgeUrl: String = "",
+    val bridgeToken: String = "",
+    val localBridgeEnabled: Boolean = false,
+    val localBridge: LocalBridgeSnapshot = LocalBridgeSnapshot(),
+    val bridgeTestResult: String? = null,
+    val isTestingBridge: Boolean = false,
+    val analyzeStage: AnalyzeStage = AnalyzeStage.CONFIGURE,
+    val progressFloat: Float = 0f,
+    val activeMarketLabel: String = "",
+    val progressSteps: List<AnalysisStepUi> = defaultSteps(),
+    val reports: List<MarketAnalysisReport> = emptyList(),
+    val activeReportIndex: Int = 0,
+    val trackedIdsFromReports: Set<String> = emptySet(),
+    val errorMessage: String? = null,
+    val toastMessage: String? = null,
+    val history: List<TrackedSignalRecord> = emptyList(),
+    val isCheckingLiveId: String? = null,
+    val nowMs: Long = System.currentTimeMillis(),
+) {
+    val activeReport: MarketAnalysisReport?
+        get() = reports.getOrNull(activeReportIndex) ?: reports.firstOrNull()
+
+    val filteredMarkets: List<MarketPair>
+        get() {
+            val q = marketQuery.trim().lowercase()
+            return ALL_MARKETS.filter { m ->
+                val catOk = selectedCategory == null || m.category == selectedCategory
+                val qOk = q.isEmpty() ||
+                    m.symbol.lowercase().contains(q) ||
+                    m.displayName.lowercase().contains(q) ||
+                    m.nameBn.lowercase().contains(q)
+                catOk && qOk
+            }
+        }
+}
+
+private fun defaultSteps(): List<AnalysisStepUi> = listOf(
+    AnalysisStepUi("মাল্টি-সোর্স লাইভ প্রাইস ও 1m/5m ক্যান্ডেল", "Quotex Bridge, Coinbase, Binance ও Yahoo Finance"),
+    AnalysisStepUi("1m+5m প্রো প্লেবুক ও ৫টি জোন যাচাই", "ডোজি ফিল্টার, MACD ডাইভারজেন্স, ZigZag ৫০%, FVG/OB/S&R"),
+    AnalysisStepUi("৩০টি প্রো ট্রেডিং স্ট্র্যাটেজি কনফ্লুয়েন্স", "কতগুলো স্ট্র্যাটেজি একসাথে মিলছে তা গণনা করা হচ্ছে"),
+    AnalysisStepUi("৪-এজেন্ট Gemini AI কাউন্সিল ভেরিফিকেশন", "MTF, SMC, MACD ও Risk Guard এজেন্ট একসাথে যাচাই"),
+    AnalysisStepUi("আপনার সিগন্যাল ক্রস-চেক ও SL/TP নির্ধারণ", "ফাইনাল এক্যুরেসি ও ১-৫% রিস্ক প্ল্যান তৈরি"),
+)
+
+class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val feedClient = MultiMarketFeedClient()
+    private val geminiVerifier = GeminiMarketVerifier()
+    private val historyRepo = SignalHistoryRepository(app)
+    private val prefs = SignalPreferences(app)
+    private val localBridgeServer = LocalBridgeServer()
+
+    private val _uiState = MutableStateFlow(SignalPulseUiState())
+    val uiState: StateFlow<SignalPulseUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val ensuredToken = prefs.ensureLocalToken()
+            _uiState.update { it.copy(bridgeToken = ensuredToken) }
+            localBridgeServer.updateToken(ensuredToken)
+
+            prefs.configFlow.collect { cfg ->
+                val token = cfg.bridgeToken.ifBlank { ensuredToken }
+                _uiState.update {
+                    it.copy(
+                        selectedBroker = cfg.broker,
+                        selectedTimeframe = cfg.timeframe,
+                        bridgeUrl = cfg.bridgeUrl,
+                        bridgeToken = token,
+                        localBridgeEnabled = cfg.localBridgeEnabled,
+                    )
+                }
+                localBridgeServer.updateToken(token)
+                if (cfg.localBridgeEnabled) {
+                    localBridgeServer.start(token)
+                } else {
+                    localBridgeServer.stop()
+                }
+            }
+        }
+        viewModelScope.launch {
+            localBridgeServer.snapshot.collect { snap ->
+                _uiState.update { it.copy(localBridge = snap) }
+            }
+        }
+        viewModelScope.launch {
+            historyRepo.historyFlow.collect { records ->
+                _uiState.update { it.copy(history = records) }
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                _uiState.update { it.copy(nowMs = System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    fun toggleLocalBridge(enabled: Boolean) {
+        viewModelScope.launch {
+            val token = _uiState.value.bridgeToken.ifBlank { prefs.ensureLocalToken() }
+            prefs.saveLocalBridgeEnabled(enabled)
+            if (enabled) {
+                localBridgeServer.start(token)
+                _uiState.update {
+                    it.copy(
+                        localBridgeEnabled = true,
+                        toastMessage = "ইন-ফোন ব্রিজ চালু হয়েছে (127.0.0.1:8787) ✓",
+                    )
+                }
+            } else {
+                localBridgeServer.stop()
+                _uiState.update {
+                    it.copy(
+                        localBridgeEnabled = false,
+                        toastMessage = "ইন-ফোন ব্রিজ বন্ধ করা হয়েছে।",
+                    )
+                }
+            }
+        }
+    }
+
+    fun autoSelectFromBridge() {
+        val raw = _uiState.value.localBridge.activeSymbol
+        if (raw.isBlank()) return
+        val norm = raw.uppercase().replace("GOLD", "XAUUSD").replace(Regex("[^A-Z0-9]"), "")
+        val match = ALL_MARKETS.firstOrNull { m ->
+            val mn = m.id.replace("_", "")
+            mn == norm || norm.startsWith(mn) || mn.startsWith(norm.replace("OTC", ""))
+        }
+        if (match != null) {
+            _uiState.update {
+                it.copy(
+                    selectedMarketIds = setOf(match.id),
+                    toastMessage = "অটো-সিলেক্ট হয়েছে: ${match.symbol}",
+                )
+            }
+        } else {
+            _uiState.update { it.copy(toastMessage = "ব্রিজ পেয়ার '${raw}' লাইভ সিঙ্কে রয়েছে!") }
+        }
+    }
+
+    fun showToast(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    fun enterAppFromWelcome() {
+        _uiState.update { it.copy(showWelcome = false) }
+    }
+
+    fun returnToWelcome() {
+        _uiState.update { it.copy(showWelcome = true) }
+    }
+
+    fun selectBroker(broker: Broker) {
+        _uiState.update { it.copy(selectedBroker = broker) }
+        viewModelScope.launch { prefs.saveBroker(broker) }
+    }
+
+    fun selectTimeframe(timeframe: TimeframeOption) {
+        _uiState.update { it.copy(selectedTimeframe = timeframe) }
+        viewModelScope.launch { prefs.saveTimeframe(timeframe) }
+    }
+
+    fun selectUserBias(bias: UserBias) {
+        _uiState.update { it.copy(selectedUserBias = bias) }
+    }
+
+    fun selectCategory(category: MarketCategory?) {
+        _uiState.update { it.copy(selectedCategory = category) }
+    }
+
+    fun updateMarketQuery(query: String) {
+        _uiState.update { it.copy(marketQuery = query) }
+    }
+
+    fun toggleMarketSelection(marketId: String) {
+        _uiState.update { state ->
+            val current = state.selectedMarketIds.toMutableSet()
+            if (current.contains(marketId)) {
+                if (current.size > 1) current.remove(marketId)
+            } else {
+                if (current.size >= 3) {
+                    return@update state.copy(toastMessage = "একবারে সর্বোচ্চ ৩টি মার্কেট সিলেক্ট করা যাবে।")
+                }
+                current.add(marketId)
+            }
+            state.copy(selectedMarketIds = current)
+        }
+    }
+
+    fun testBridgeConnection(url: String, token: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingBridge = true, bridgeTestResult = null) }
+            val res = feedClient.testBridge(url, token)
+            _uiState.update {
+                if (res.isSuccess) {
+                    val (price, latency) = res.getOrThrow()
+                    it.copy(
+                        isTestingBridge = false,
+                        bridgeTestResult = "সফল ✓ লাইভ প্রাইস: %.5f (%dms)".format(price, latency),
+                    )
+                } else {
+                    it.copy(
+                        isTestingBridge = false,
+                        bridgeTestResult = "ব্যর্থ ⚠ ${res.exceptionOrNull()?.localizedMessage ?: "সংযোগ পাওয়া যায়নি"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearBridgeTestResult() {
+        _uiState.update { it.copy(bridgeTestResult = null) }
+    }
+
+    fun saveBridgeSettings(url: String, token: String) {
+        viewModelScope.launch {
+            prefs.saveBridge(url, token)
+            _uiState.update {
+                it.copy(
+                    bridgeTestResult = null,
+                    toastMessage = if (url.isBlank()) "ব্রিজ URL মুছে ফেলা হয়েছে।" else "Quotex ব্রিজ সেটিংস সংরক্ষিত হয়েছে ✓",
+                )
+            }
+        }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun resetToConfigure() {
+        _uiState.update {
+            it.copy(
+                analyzeStage = AnalyzeStage.CONFIGURE,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun selectReportTab(index: Int) {
+        _uiState.update {
+            it.copy(activeReportIndex = index.coerceIn(0, (it.reports.size - 1).coerceAtLeast(0)))
+        }
+    }
+
+    fun startAnalysis() {
+        val snapshot = _uiState.value
+        val markets = ALL_MARKETS.filter { it.id in snapshot.selectedMarketIds }
+        if (markets.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "কমপক্ষে ১টি মার্কেট সিলেক্ট করুন।") }
+            return
+        }
+
+        viewModelScope.launch {
+            val builtReports = mutableListOf<MarketAnalysisReport>()
+            val totalMarkets = markets.size
+
+            _uiState.update {
+                it.copy(
+                    analyzeStage = AnalyzeStage.RUNNING,
+                    progressFloat = 0.05f,
+                    activeMarketLabel = markets.first().symbol,
+                    progressSteps = markStep(0),
+                    errorMessage = null,
+                    reports = emptyList(),
+                    activeReportIndex = 0,
+                )
+            }
+
+            try {
+                for ((mIndex, market) in markets.withIndex()) {
+                    val baseProgress = mIndex.toFloat() / totalMarkets
+                    val chunk = 1f / totalMarkets
+
+                    // Step 1: Multi-source live price + 1m/5m candles
+                    _uiState.update {
+                        it.copy(
+                            activeMarketLabel = "${market.symbol} (${mIndex + 1}/$totalMarkets)",
+                            progressSteps = markStep(0),
+                            progressFloat = baseProgress + chunk * 0.12f,
+                        )
+                    }
+                    val feedResult = feedClient.fetchCandles(
+                        market = market,
+                        timeframe = snapshot.selectedTimeframe,
+                        bridgeUrl = snapshot.bridgeUrl,
+                        bridgeToken = snapshot.bridgeToken,
+                    )
+                    if (feedResult.isFailure) {
+                        val msg = feedResult.exceptionOrNull()?.localizedMessage ?: "মার্কেট ডেটা পাওয়া যায়নি।"
+                        if (markets.size == 1) {
+                            _uiState.update {
+                                it.copy(
+                                    analyzeStage = AnalyzeStage.ERROR,
+                                    errorMessage = "${market.symbol}: $msg",
+                                )
+                            }
+                            return@launch
+                        }
+                        continue
+                    }
+                    val rawFeed = feedResult.getOrThrow()
+                    // Merge embedded phone-local Bridge live price & built OHLC candles if fresh (< 90s)
+                    val bridgeData = localBridgeServer.getDataForMarket(market.symbol)
+                    val bridgeFresh = bridgeData != null && (System.currentTimeMillis() - bridgeData.lastTickMs) < 90_000L
+                    val feed = if (bridgeFresh && bridgeData != null) {
+                        val bridgeQuote = LivePriceSourceQuote(
+                            sourceName = "Firefox Bridge (${bridgeData.rawSymbol})",
+                            price = bridgeData.price,
+                            latencyMs = ((System.currentTimeMillis() - bridgeData.lastTickMs).coerceAtLeast(1L)),
+                            isBridge = true,
+                            isOtcProxy = false,
+                        )
+                        val mergedQuotes = listOf(bridgeQuote) + rawFeed.liveQuotes.filterNot { it.isBridge }
+                        val useLocal1m = snapshot.selectedTimeframe == TimeframeOption.M1 && bridgeData.candles1m.size >= 15
+                        val useLocal5m = bridgeData.candles5m.size >= 15
+                        rawFeed.copy(
+                            candles = if (useLocal1m) bridgeData.candles1m else rawFeed.candles,
+                            candles5m = if (useLocal5m) bridgeData.candles5m else rawFeed.candles5m,
+                            currentPrice = bridgeData.price,
+                            liveQuotes = mergedQuotes,
+                            sourceLabel = "ইন-ফোন ব্রিজ (${bridgeData.rawSymbol}) + ${mergedQuotes.size}টি সোর্স",
+                            usedSearchFallback = false,
+                        )
+                    } else {
+                        rawFeed
+                    }
+
+                    // Step 2: 1m & 5m Pro Playbook + ZigZag 50% + 5-zone confluence
+                    _uiState.update {
+                        it.copy(
+                            progressSteps = markStep(1),
+                            progressFloat = baseProgress + chunk * 0.32f,
+                        )
+                    }
+                    delay(400L)
+                    val playbook = ProPlaybookEngine.evaluate(
+                        market = market,
+                        candles1m = feed.candles,
+                        candles5m = feed.candles5m,
+                        currentPrice = feed.currentPrice,
+                        hasBridge5s = bridgeFresh || (snapshot.bridgeUrl.isNotBlank() && feed.liveQuotes.any { it.isBridge }),
+                    )
+
+                    // Step 3: Run ALL 30 real quantitative strategies
+                    _uiState.update {
+                        it.copy(
+                            progressSteps = markStep(2),
+                            progressFloat = baseProgress + chunk * 0.50f,
+                        )
+                    }
+                    delay(400L)
+                    val evaluation = Strategies30.evaluateAll(feed.candles)
+                    val localDecision = MarketAnalysisCoordinator.calculateLocalDecision(
+                        votes = evaluation.votes,
+                        technicals = evaluation.technicals,
+                        playbook = playbook,
+                    )
+
+                    // Step 4: 4-Agent Gemini AI Council verification
+                    _uiState.update {
+                        it.copy(
+                            progressSteps = markStep(3),
+                            progressFloat = baseProgress + chunk * 0.72f,
+                        )
+                    }
+                    val geminiResult = geminiVerifier.verifyMarket(
+                        broker = snapshot.selectedBroker,
+                        market = market,
+                        timeframe = snapshot.selectedTimeframe,
+                        userBias = snapshot.selectedUserBias,
+                        currentPrice = feed.currentPrice,
+                        changePct = feed.changePct,
+                        dataSourceLabel = feed.sourceLabel,
+                        usedSearchFallback = feed.usedSearchFallback,
+                        technicals = evaluation.technicals,
+                        playbook = playbook,
+                        votes = evaluation.votes,
+                        localDirection = localDecision.direction,
+                        localBuyCount = localDecision.buyCount,
+                        localSellCount = localDecision.sellCount,
+                        localNeutralCount = localDecision.neutralCount,
+                        localAccuracyPct = localDecision.accuracyPct,
+                    )
+
+                    // Step 5: Merge 30 strategies + playbook + 4-Agent council + User Bias Cross-Check
+                    _uiState.update {
+                        it.copy(
+                            progressSteps = markStep(4),
+                            progressFloat = baseProgress + chunk * 0.94f,
+                        )
+                    }
+                    delay(300L)
+                    val report = MarketAnalysisCoordinator.blendReport(
+                        id = UUID.randomUUID().toString(),
+                        broker = snapshot.selectedBroker,
+                        market = market,
+                        timeframe = snapshot.selectedTimeframe,
+                        userBias = snapshot.selectedUserBias,
+                        dataSourceLabel = feed.sourceLabel,
+                        usedSearchFallback = feed.usedSearchFallback,
+                        candles = feed.candles,
+                        candles5m = feed.candles5m,
+                        currentPrice = feed.currentPrice,
+                        medianLivePrice = feed.medianLivePrice,
+                        liveQuotes = feed.liveQuotes,
+                        changePct = feed.changePct,
+                        votes = evaluation.votes,
+                        technicals = evaluation.technicals,
+                        playbook = playbook,
+                        local = localDecision,
+                        gemini = geminiResult,
+                    )
+                    builtReports.add(report)
+                }
+
+                if (builtReports.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            analyzeStage = AnalyzeStage.ERROR,
+                            errorMessage = "কোনো মার্কেটের ডেটা সংগ্রহ করা যায়নি। ইন্টারনেট সংযোগ চেক করুন।",
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            analyzeStage = AnalyzeStage.RESULTS,
+                            progressFloat = 1f,
+                            progressSteps = defaultSteps().map { s -> s.copy(done = true, active = false) },
+                            reports = builtReports,
+                            activeReportIndex = 0,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Analysis failed unexpectedly", e)
+                _uiState.update {
+                    it.copy(
+                        analyzeStage = AnalyzeStage.ERROR,
+                        errorMessage = e.localizedMessage ?: "অ্যানালাইসিস সম্পন্ন করতে সমস্যা হয়েছে।",
+                    )
+                }
+            }
+        }
+    }
+
+    fun trackSignal(report: MarketAnalysisReport) {
+        if (report.id in _uiState.value.trackedIdsFromReports) return
+        val now = System.currentTimeMillis()
+        val aligned = report.gemini.ok && report.gemini.stance == report.direction
+        val record = TrackedSignalRecord(
+            id = report.id,
+            brokerName = report.broker.displayName,
+            marketId = report.market.id,
+            marketSymbol = report.market.symbol,
+            timeframeCode = report.timeframe.code,
+            direction = report.direction,
+            accuracyPct = if (report.userBias != UserBias.NONE) report.biasCombinedAccuracyPct else report.accuracyPct,
+            entryPrice = report.entryPrice,
+            stopLoss = report.stopLoss,
+            takeProfit = report.takeProfit,
+            exitPrice = null,
+            openedAtMs = now,
+            expiresAtMs = now + report.expirySec * 1000L,
+            status = TradeStatus.PENDING,
+            geminiAligned = aligned,
+            noteBn = "${report.matchedStrategiesCount}/৩০ স্ট্র্যাটেজি ও ${report.playbook.matchedZonesCount}/৫ জোন মিলেছে",
+            decimals = report.market.decimals,
+        )
+        viewModelScope.launch {
+            historyRepo.save(record)
+            _uiState.update {
+                it.copy(
+                    trackedIdsFromReports = it.trackedIdsFromReports + report.id,
+                    toastMessage = "${report.market.symbol} সিগন্যাল ট্র্যাকিংয়ে যুক্ত হয়েছে!",
+                )
+            }
+        }
+    }
+
+    fun markManualOutcome(record: TrackedSignalRecord, status: TradeStatus) {
+        viewModelScope.launch {
+            val note = when (status) {
+                TradeStatus.WIN -> "লাভ (WIN) হিসেবে রেকর্ড করা হয়েছে ✓"
+                TradeStatus.LOSS -> "লস (LOSS) হিসেবে রেকর্ড করা হয়েছে"
+                TradeStatus.DRAW -> "ড্র / সমান হিসেবে রেকর্ড করা হয়েছে"
+                TradeStatus.PENDING -> "পেন্ডিং অবস্থায় ফিরিয়ে আনা হয়েছে"
+            }
+            historyRepo.updateOutcome(record.id, status, record.exitPrice, note)
+            _uiState.update {
+                it.copy(toastMessage = "${record.marketSymbol}: ${status.labelBn}")
+            }
+        }
+    }
+
+    fun checkLiveOutcome(record: TrackedSignalRecord) {
+        val market = ALL_MARKETS.firstOrNull { it.id == record.marketId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingLiveId = record.id) }
+            try {
+                val res = feedClient.fetchLatestSpotPrice(market)
+                if (res.isFailure) {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingLiveId = null,
+                            toastMessage = "লাইভ প্রাইস পাওয়া যায়নি — ম্যানুয়ালি লাভ/লস সিলেক্ট করতে পারেন।",
+                        )
+                    }
+                    return@launch
+                }
+                val livePrice = res.getOrThrow()
+                val diff = livePrice - record.entryPrice
+                val status = when (record.direction) {
+                    SignalDirection.CALL_BUY -> when {
+                        diff > market.pipSize * 0.1 -> TradeStatus.WIN
+                        diff < -market.pipSize * 0.1 -> TradeStatus.LOSS
+                        else -> TradeStatus.DRAW
+                    }
+                    SignalDirection.PUT_SELL -> when {
+                        diff < -market.pipSize * 0.1 -> TradeStatus.WIN
+                        diff > market.pipSize * 0.1 -> TradeStatus.LOSS
+                        else -> TradeStatus.DRAW
+                    }
+                    SignalDirection.WAIT_HOLD -> TradeStatus.DRAW
+                }
+                val note = "লাইভ চেক: ${record.entryPrice.formatPrice(record.decimals)} → ${livePrice.formatPrice(record.decimals)}"
+                historyRepo.updateOutcome(record.id, status, livePrice, note)
+                _uiState.update {
+                    it.copy(
+                        isCheckingLiveId = null,
+                        toastMessage = "${record.marketSymbol}: ${status.labelBn} (${livePrice.formatPrice(record.decimals)})",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(isCheckingLiveId = null) }
+            }
+        }
+    }
+
+    fun deleteHistoryRecord(id: String) {
+        viewModelScope.launch { historyRepo.delete(id) }
+    }
+
+    override fun onCleared() {
+        localBridgeServer.stop()
+        super.onCleared()
+    }
+
+    private fun markStep(activeIdx: Int): List<AnalysisStepUi> =
+        defaultSteps().mapIndexed { idx, step ->
+            step.copy(
+                done = idx < activeIdx,
+                active = idx == activeIdx,
+            )
+        }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SignalPulse AI",
+  "description": "Pro market analyzer with 30 trading strategies, multi-broker setup, Gemini AI verification, visual charts, A-to-Z guide, and Win/Loss tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
