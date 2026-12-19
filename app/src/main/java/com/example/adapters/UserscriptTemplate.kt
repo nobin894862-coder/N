@@ -76,14 +76,29 @@ object UserscriptTemplate {
 
   function parsePrice(text) {
     if (!text) return NaN;
-    const m = text.replace(/,/g, '').match(/\d+(?:\.\d{1,6})?/);
-    return m ? parseFloat(m[0]) : NaN;
+    const raw = String(text).trim();
+    // Never capture payout badges (e.g. "77%", "85%"), timers ("00:32"), or dollar amounts ("$1.00")
+    if (raw.includes('%') || raw.includes('$') || /^\d{1,2}:\d{2}/.test(raw)) return NaN;
+    // Prefer decimal prices (e.g. 159.746, 1.08542, 2650.45) over tiny standalone integers like payout "77"
+    const dec = raw.replace(/,/g, '').match(/\d+\.\d{1,6}/);
+    if (dec) return parseFloat(dec[0]);
+    const whole = raw.replace(/,/g, '').match(/\b\d{4,7}\b/);
+    return whole ? parseFloat(whole[0]) : NaN;
+  }
+
+  function cleanSymbol(raw) {
+    return String(raw || '')
+      .replace(/\d{1,3}\s*%/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 24);
   }
 
   function detectSymbol() {
     if (symSelector) {
       const el = document.querySelector(symSelector);
-      if (el && el.textContent.trim()) return el.textContent.trim().slice(0, 24);
+      const cleaned = el ? cleanSymbol(el.textContent) : '';
+      if (cleaned) return cleaned;
     }
     const text = (document.title + ' ' + location.pathname).toUpperCase();
     const pair = text.match(/([A-Z]{3})[\/\-_ ]?([A-Z]{3})(\s*\(?OTC\)?)?/);
@@ -93,18 +108,12 @@ object UserscriptTemplate {
     return 'ACTIVE';
   }
 
-  function sendTick() {
-    if (!priceSelector) return;
+  function pushPrice(symbol, price) {
+    if (!isFinite(price) || price <= 0) return;
     const now = Date.now();
-    if (now - lastSent < 750) return;
-    const el = document.querySelector(priceSelector);
-    if (!el) return;
-    const price = parsePrice(el.textContent);
-    if (!isFinite(price) || price <= 0 || price === lastPrice) return;
     lastSent = now;
     lastPrice = price;
-    const symbol = detectSymbol();
-    btn.textContent = symbol + ' ' + price;
+    btn.textContent = symbol + ' · ' + price;
 
     GM_xmlhttpRequest({
       method: 'POST',
@@ -126,6 +135,17 @@ object UserscriptTemplate {
     });
   }
 
+  function sendTick() {
+    if (!priceSelector) return;
+    const now = Date.now();
+    if (now - lastSent < 750) return;
+    const el = document.querySelector(priceSelector);
+    if (!el) return;
+    const price = parsePrice(el.textContent);
+    if (!isFinite(price) || price <= 0 || price === lastPrice) return;
+    pushPrice(detectSymbol(), price);
+  }
+
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -145,17 +165,27 @@ object UserscriptTemplate {
     e.preventDefault();
     e.stopPropagation();
     if (pickMode === 'price') {
-      const sel = buildSelector(e.target);
-      const val = parsePrice(e.target.textContent);
+      const target = e.target;
+      const val = parsePrice(target.textContent);
       if (!isFinite(val) || val <= 0) {
-        btn.textContent = 'সঠিক প্রাইস নয়!';
+        // Quotex renders live price inside <canvas> where DOM text is not selectable — offer quick entry!
+        if (target.tagName && target.tagName.toLowerCase() === 'canvas') {
+          const entered = window.prompt('Quotex চার্ট ক্যানভাস শনাক্ত হয়েছে! বর্তমান লাইভ প্রাইস লিখুন (যেমন 159.746):', '');
+          const manualVal = parseFloat((entered || '').replace(/,/g, '').trim());
+          if (isFinite(manualVal) && manualVal > 0) {
+            pickMode = '';
+            pushPrice(detectSymbol(), manualVal);
+            return;
+          }
+        }
+        btn.textContent = 'সঠিক প্রাইস নয় (% বাদ)!';
         return;
       }
-      priceSelector = sel;
-      GM_setValue(STORE_KEY, sel);
+      priceSelector = buildSelector(target);
+      GM_setValue(STORE_KEY, priceSelector);
       pickMode = 'sym';
       btn.textContent = 'পেয়ার নামে ট্যাপ / স্কিপ';
-      sendTick();
+      pushPrice(detectSymbol(), val);
     } else if (pickMode === 'sym') {
       symSelector = buildSelector(e.target);
       GM_setValue(SYM_KEY, symSelector);

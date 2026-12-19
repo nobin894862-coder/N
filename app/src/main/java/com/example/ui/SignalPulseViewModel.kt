@@ -58,6 +58,7 @@ data class SignalPulseUiState(
     val selectedCategory: MarketCategory? = null,
     val marketQuery: String = "",
     val selectedMarketIds: Set<String> = setOf("EURUSD"),
+    val manualBrokerPrice: String = "",
     val bridgeUrl: String = "",
     val bridgeToken: String = "",
     val localBridgeEnabled: Boolean = false,
@@ -234,6 +235,11 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(marketQuery = query) }
     }
 
+    fun updateManualBrokerPrice(priceText: String) {
+        val cleaned = priceText.filter { it.isDigit() || it == '.' }
+        _uiState.update { it.copy(manualBrokerPrice = cleaned) }
+    }
+
     fun toggleMarketSelection(marketId: String) {
         _uiState.update { state ->
             val current = state.selectedMarketIds.toMutableSet()
@@ -365,27 +371,64 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     // Merge embedded phone-local Bridge live price & built OHLC candles if fresh (< 90s)
                     val bridgeData = localBridgeServer.getDataForMarket(market.symbol)
                     val bridgeFresh = bridgeData != null && (System.currentTimeMillis() - bridgeData.lastTickMs) < 90_000L
-                    val feed = if (bridgeFresh && bridgeData != null) {
-                        val bridgeQuote = LivePriceSourceQuote(
-                            sourceName = "Firefox Bridge (${bridgeData.rawSymbol})",
-                            price = bridgeData.price,
-                            latencyMs = ((System.currentTimeMillis() - bridgeData.lastTickMs).coerceAtLeast(1L)),
-                            isBridge = true,
-                            isOtcProxy = false,
-                        )
-                        val mergedQuotes = listOf(bridgeQuote) + rawFeed.liveQuotes.filterNot { it.isBridge }
-                        val useLocal1m = snapshot.selectedTimeframe == TimeframeOption.M1 && bridgeData.candles1m.size >= 15
-                        val useLocal5m = bridgeData.candles5m.size >= 15
-                        rawFeed.copy(
-                            candles = if (useLocal1m) bridgeData.candles1m else rawFeed.candles,
-                            candles5m = if (useLocal5m) bridgeData.candles5m else rawFeed.candles5m,
-                            currentPrice = bridgeData.price,
-                            liveQuotes = mergedQuotes,
-                            sourceLabel = "ইন-ফোন ব্রিজ (${bridgeData.rawSymbol}) + ${mergedQuotes.size}টি সোর্স",
-                            usedSearchFallback = false,
-                        )
+                    val manualPrice = if (markets.size == 1) {
+                        snapshot.manualBrokerPrice.toDoubleOrNull()?.takeIf { it > 0.0 && !it.isInfinite() && !it.isNaN() }
                     } else {
-                        rawFeed
+                        null
+                    }
+                    // Calibrate candle levels to exact broker OTC price when manual price or bridge price is provided
+                    fun shiftCandlesToPrice(list: List<com.example.core.Candle>, targetPrice: Double): List<com.example.core.Candle> {
+                        val ref = list.lastOrNull()?.close ?: return list
+                        val delta = targetPrice - ref
+                        return list.map { c ->
+                            c.copy(
+                                open = (c.open + delta).coerceAtLeast(market.pipSize),
+                                high = (c.high + delta).coerceAtLeast(market.pipSize),
+                                low = (c.low + delta).coerceAtLeast(market.pipSize),
+                                close = (c.close + delta).coerceAtLeast(market.pipSize),
+                            )
+                        }
+                    }
+
+                    val feed = when {
+                        manualPrice != null -> {
+                            val manualQuote = LivePriceSourceQuote(
+                                sourceName = "${snapshot.selectedBroker.displayName} (আপনার দেওয়া প্রাইস)",
+                                price = manualPrice,
+                                latencyMs = 1L,
+                                isBridge = true,
+                                isOtcProxy = false,
+                            )
+                            rawFeed.copy(
+                                candles = shiftCandlesToPrice(rawFeed.candles, manualPrice),
+                                candles5m = shiftCandlesToPrice(rawFeed.candles5m, manualPrice),
+                                currentPrice = manualPrice,
+                                liveQuotes = listOf(manualQuote) + rawFeed.liveQuotes.filterNot { it.isBridge },
+                                sourceLabel = "${snapshot.selectedBroker.displayName} OTC সমন্বিত (${manualPrice.formatPrice(market.decimals)})",
+                                usedSearchFallback = false,
+                            )
+                        }
+                        bridgeFresh && bridgeData != null -> {
+                            val bridgeQuote = LivePriceSourceQuote(
+                                sourceName = "Firefox Bridge (${bridgeData.rawSymbol})",
+                                price = bridgeData.price,
+                                latencyMs = ((System.currentTimeMillis() - bridgeData.lastTickMs).coerceAtLeast(1L)),
+                                isBridge = true,
+                                isOtcProxy = false,
+                            )
+                            val mergedQuotes = listOf(bridgeQuote) + rawFeed.liveQuotes.filterNot { it.isBridge }
+                            val useLocal1m = snapshot.selectedTimeframe == TimeframeOption.M1 && bridgeData.candles1m.size >= 15
+                            val useLocal5m = bridgeData.candles5m.size >= 15
+                            rawFeed.copy(
+                                candles = if (useLocal1m) bridgeData.candles1m else shiftCandlesToPrice(rawFeed.candles, bridgeData.price),
+                                candles5m = if (useLocal5m) bridgeData.candles5m else shiftCandlesToPrice(rawFeed.candles5m, bridgeData.price),
+                                currentPrice = bridgeData.price,
+                                liveQuotes = mergedQuotes,
+                                sourceLabel = "ইন-ফোন ব্রিজ (${bridgeData.rawSymbol}) + ${mergedQuotes.size}টি সোর্স",
+                                usedSearchFallback = false,
+                            )
+                        }
+                        else -> rawFeed
                     }
 
                     // Step 2: 1m & 5m Pro Playbook + ZigZag 50% + 5-zone confluence
@@ -427,6 +470,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     val geminiResult = geminiVerifier.verifyMarket(
+                        context = getApplication(),
                         broker = snapshot.selectedBroker,
                         market = market,
                         timeframe = snapshot.selectedTimeframe,

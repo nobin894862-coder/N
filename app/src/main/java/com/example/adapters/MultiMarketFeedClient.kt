@@ -166,7 +166,8 @@ class MultiMarketFeedClient(
             val activePrice = bridgeQuote?.price ?: medianPrice
 
             if (primaryData != null) {
-                val mtf5m = mtf5mDeferred.await() ?: primaryData.candles
+                val raw5m = mtf5mDeferred.await()
+                val mtf5m = if (raw5m != null && !isFlatCandleSeries(raw5m)) raw5m else primaryData.candles
                 val label = when {
                     bridgeQuote != null -> "Quotex Bridge + ${normalizedQuotes.size}টি লাইভ সোর্স"
                     market.isOtc -> "${primaryData.sourceLabel} · ${normalizedQuotes.size}টি সোর্স (OTC প্রোক্সি)"
@@ -226,14 +227,39 @@ class MultiMarketFeedClient(
         Result.failure(IllegalStateException("লাইভ প্রাইস আপডেট পাওয়া যায়নি"))
     }
 
+    private fun isFlatCandleSeries(candles: List<Candle>): Boolean {
+        if (candles.size < 6) return true
+        val tail = candles.takeLast(minOf(14, candles.size))
+        val flatCount = tail.count { abs(it.high - it.low) <= it.close * 0.000005 }
+        val maxH = tail.maxOf { it.high }
+        val minL = tail.minOf { it.low }
+        val ref = tail.last().close.coerceAtLeast(1e-6)
+        return flatCount >= (tail.size * 0.65) || ((maxH - minL) / ref) < 0.00001
+    }
+
     private fun fetchYahooOrCoinbase(market: MarketPair, timeframe: TimeframeOption): Result<MarketFeedResult> {
         if (market.coinbaseProduct != null) {
             val cb = fetchCoinbaseCandles(market.coinbaseProduct, timeframe)
-            if (cb.isSuccess) return cb
+            if (cb.isSuccess && !isFlatCandleSeries(cb.getOrThrow().candles)) return cb
         }
         if (market.yahooSymbol != null) {
             val yh = fetchYahooCandles(market.yahooSymbol, timeframe)
-            if (yh.isSuccess) return yh
+            if (yh.isSuccess) {
+                val data = yh.getOrThrow()
+                if (!isFlatCandleSeries(data.candles)) return yh
+                // Weekend / closed FX session returns flat 1m bars — fall back to last active intraday candles
+                for (fallbackTf in listOf(TimeframeOption.M15, TimeframeOption.H1)) {
+                    val retry = fetchYahooCandles(market.yahooSymbol, fallbackTf).getOrNull()
+                    if (retry != null && !isFlatCandleSeries(retry.candles)) {
+                        return Result.success(
+                            retry.copy(
+                                sourceLabel = "Yahoo (${fallbackTf.code} সক্রিয় সেশন)",
+                            ),
+                        )
+                    }
+                }
+                return yh
+            }
         }
         return Result.failure(IllegalStateException("${market.symbol} এর ক্যান্ডেল ডেটা পাওয়া যায়নি।"))
     }

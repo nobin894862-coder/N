@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -124,6 +125,7 @@ fun AnalyzeConfigureScreen(
     onSelectUserBias: (com.example.core.UserBias) -> Unit,
     onSelectCategory: (MarketCategory?) -> Unit,
     onQueryChange: (String) -> Unit,
+    onManualPriceChange: (String) -> Unit,
     onToggleMarket: (String) -> Unit,
     onStartAnalysis: () -> Unit,
     onTestBridge: (String, String) -> Unit,
@@ -458,6 +460,61 @@ fun AnalyzeConfigureScreen(
                                 selected = market.id in state.selectedMarketIds,
                                 onClick = { onToggleMarket(market.id) },
                             )
+                        }
+                    }
+                }
+
+                // Optional exact broker OTC price calibration field (for single selected market)
+                if (state.selectedMarketIds.size == 1) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = ObsidianSurface,
+                            border = BorderStroke(1.dp, ObsidianOutline),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "ব্রোকারের বর্তমান প্রাইস (Quotex OTC — ঐচ্ছিক)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = BullionGold,
+                                )
+                                Text(
+                                    text = "OTC মার্কেটের প্রাইস ব্রোকারের নিজস্ব, তাই Yahoo/Binance থেকে আলাদা হয়। চার্টের আসল প্রাইস (যেমন 159.746) দিলে Entry, SL, TP ও জোন হুবহু মিলবে।",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                OutlinedTextField(
+                                    value = state.manualBrokerPrice,
+                                    onValueChange = onManualPriceChange,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                                    placeholder = { Text("যেমন: 159.746 (ফাঁকা রাখলে লাইভ ফিড নেবে)", fontSize = 12.sp) },
+                                    trailingIcon = {
+                                        if (state.manualBrokerPrice.isNotEmpty()) {
+                                            IconButton(onClick = { onManualPriceChange("") }) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "প্রাইস মুছুন",
+                                                    tint = TextSecondary,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = BullionGold,
+                                        unfocusedBorderColor = ObsidianOutline,
+                                        focusedContainerColor = ObsidianBg,
+                                        unfocusedContainerColor = ObsidianBg,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("manual_broker_price_input"),
+                                )
+                            }
                         }
                     }
                 }

@@ -29,8 +29,12 @@ object MarketAnalysisCoordinator {
         val dominance = abs(buyScore - sellScore) / activeTotal
 
         val rawDir = when {
-            buyCount >= sellCount + 3 && buyScore > sellScore * 1.15 -> SignalDirection.CALL_BUY
-            sellCount >= buyCount + 3 && sellScore > buyScore * 1.15 -> SignalDirection.PUT_SELL
+            buyCount >= sellCount + 2 && buyScore > sellScore * 1.08 -> SignalDirection.CALL_BUY
+            sellCount >= buyCount + 2 && sellScore > buyScore * 1.08 -> SignalDirection.PUT_SELL
+            playbook != null && playbook.trendsAligned && playbook.playbookDirection != SignalDirection.WAIT_HOLD ->
+                playbook.playbookDirection
+            buyCount > sellCount && buyScore > sellScore * 1.18 -> SignalDirection.CALL_BUY
+            sellCount > buyCount && sellScore > buyScore * 1.18 -> SignalDirection.PUT_SELL
             else -> SignalDirection.WAIT_HOLD
         }
 
@@ -43,13 +47,13 @@ object MarketAnalysisCoordinator {
 
         var confidence = when (rawDir) {
             SignalDirection.CALL_BUY, SignalDirection.PUT_SELL ->
-                (54 + dominance * 30 + (technicals.trendStrengthPct / 20.0)).toInt()
+                (54 + dominance * 28 + (technicals.trendStrengthPct / 22.0)).toInt()
             SignalDirection.WAIT_HOLD ->
-                (40 + dominance * 18).toInt()
+                (40 + dominance * 14).toInt()
         }
 
         if (playbook != null && rawDir != SignalDirection.WAIT_HOLD) {
-            if (playbook.marketClean) confidence += 3
+            if (playbook.marketClean) confidence += 3 else confidence -= 6
             if (playbook.trendsAligned && playbook.trend1m == rawDir) confidence += 5
             if (playbook.matchedZonesCount >= 2) confidence += 4
             if (playbook.confirmationPassed) confidence += 3
@@ -57,7 +61,11 @@ object MarketAnalysisCoordinator {
 
         return LocalDecision(
             direction = rawDir,
-            accuracyPct = confidence.coerceIn(38, 92),
+            accuracyPct = if (rawDir == SignalDirection.WAIT_HOLD) {
+                confidence.coerceIn(38, 54)
+            } else {
+                confidence.coerceIn(55, 92)
+            },
             buyCount = buyCount,
             sellCount = sellCount,
             neutralCount = neutralCount,
@@ -86,14 +94,14 @@ object MarketAnalysisCoordinator {
         local: LocalDecision,
         gemini: GeminiVerification,
     ): MarketAnalysisReport {
-        val finalDirection: SignalDirection
-        val finalAccuracy: Int
+        val rawFinalDirection: SignalDirection
+        val rawFinalAccuracy: Int
 
         if (gemini.ok) {
             when {
                 local.direction == gemini.stance && local.direction != SignalDirection.WAIT_HOLD -> {
-                    finalDirection = local.direction
-                    finalAccuracy = ((local.accuracyPct * 0.50) + (gemini.confidencePct * 0.40) + (playbook.playbookScorePct * 0.10) + 4)
+                    rawFinalDirection = local.direction
+                    rawFinalAccuracy = ((local.accuracyPct * 0.50) + (gemini.confidencePct * 0.40) + (playbook.playbookScorePct * 0.10) + 4)
                         .toInt()
                         .coerceIn(62, 95)
                 }
@@ -101,40 +109,52 @@ object MarketAnalysisCoordinator {
                     gemini.stance != SignalDirection.WAIT_HOLD &&
                     local.direction != gemini.stance -> {
                     // Conflict protection!
-                    finalDirection = SignalDirection.WAIT_HOLD
-                    finalAccuracy = 42
+                    rawFinalDirection = SignalDirection.WAIT_HOLD
+                    rawFinalAccuracy = 42
                 }
                 local.direction != SignalDirection.WAIT_HOLD && gemini.stance == SignalDirection.WAIT_HOLD -> {
-                    if (local.accuracyPct >= 76 && playbook.trendsAligned && playbook.matchedZonesCount >= 2) {
-                        finalDirection = local.direction
-                        finalAccuracy = (local.accuracyPct - 8).coerceIn(56, 78)
+                    if (local.matchedCount >= 14 || (local.accuracyPct >= 68 && playbook.trendsAligned)) {
+                        rawFinalDirection = local.direction
+                        rawFinalAccuracy = (local.accuracyPct - 6).coerceIn(56, 78)
                     } else {
-                        finalDirection = SignalDirection.WAIT_HOLD
-                        finalAccuracy = ((local.accuracyPct + gemini.confidencePct) / 2 - 4).coerceIn(40, 58)
+                        rawFinalDirection = SignalDirection.WAIT_HOLD
+                        rawFinalAccuracy = 48
                     }
                 }
                 local.direction == SignalDirection.WAIT_HOLD && gemini.stance != SignalDirection.WAIT_HOLD -> {
-                    if (playbook.playbookDirection == gemini.stance && gemini.confidencePct >= 68) {
-                        finalDirection = gemini.stance
-                        finalAccuracy = (gemini.confidencePct - 4).coerceIn(58, 78)
+                    if (gemini.confidencePct >= 64) {
+                        rawFinalDirection = gemini.stance
+                        rawFinalAccuracy = (gemini.confidencePct - 4).coerceIn(56, 78)
                     } else {
-                        finalDirection = SignalDirection.WAIT_HOLD
-                        finalAccuracy = 48
+                        rawFinalDirection = SignalDirection.WAIT_HOLD
+                        rawFinalAccuracy = 48
                     }
                 }
                 else -> {
-                    finalDirection = SignalDirection.WAIT_HOLD
-                    finalAccuracy = ((local.accuracyPct + gemini.confidencePct) / 2).coerceIn(38, 55)
+                    rawFinalDirection = SignalDirection.WAIT_HOLD
+                    rawFinalAccuracy = 46
                 }
             }
         } else {
-            // Even if AI fails, respect choppy/conflicting playbook filter
-            finalDirection = if (!playbook.marketClean && playbook.matchedZonesCount < 2) {
+            // Without Gemini council (e.g. local-only APK), never silence a clear strategy edge into WAIT!
+            val clearEdge = kotlin.math.abs(local.buyCount - local.sellCount) >= 3
+            rawFinalDirection = if (!playbook.marketClean && !clearEdge && playbook.matchedZonesCount < 2) {
                 SignalDirection.WAIT_HOLD
             } else {
                 local.direction
             }
-            finalAccuracy = local.accuracyPct
+            rawFinalAccuracy = if (rawFinalDirection == SignalDirection.WAIT_HOLD) {
+                local.accuracyPct.coerceIn(38, 54)
+            } else {
+                if (!playbook.marketClean) (local.accuracyPct - 5).coerceIn(55, 76) else local.accuracyPct
+            }
+        }
+
+        val finalDirection = rawFinalDirection
+        val finalAccuracy = if (finalDirection == SignalDirection.WAIT_HOLD) {
+            rawFinalAccuracy.coerceIn(38, 54)
+        } else {
+            rawFinalAccuracy.coerceIn(55, 95)
         }
 
         // User's Own Signal Cross-Check Logic

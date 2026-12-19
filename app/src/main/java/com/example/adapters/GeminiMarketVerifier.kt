@@ -1,5 +1,6 @@
 package com.example.adapters
 
+import android.content.Context
 import android.util.Log
 import com.example.core.AgentVerdict
 import com.example.core.Broker
@@ -13,6 +14,7 @@ import com.example.core.TimeframeOption
 import com.example.core.UserBias
 import com.example.core.formatPrice
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -171,6 +173,7 @@ class GeminiMarketVerifier {
     }
 
     suspend fun verifyMarket(
+        context: Context,
         broker: Broker,
         market: MarketPair,
         timeframe: TimeframeOption,
@@ -188,6 +191,12 @@ class GeminiMarketVerifier {
         localNeutralCount: Int,
         localAccuracyPct: Int,
     ): GeminiVerification {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            return GeminiVerification(
+                ok = false,
+                errorMessage = "লোকাল প্রো ইঞ্জিন সক্রিয়: ৩০টি স্ট্র্যাটেজি ও 1m/5m প্লেবুক দিয়ে বিশ্লেষণ দেখানো হচ্ছে। (এই APK বিল্ডে Firebase AI কনফিগ যুক্ত নেই)",
+            )
+        }
         val topVotes = JSONArray()
         votes.sortedByDescending { it.confidence }.take(12).forEach { v ->
             topVotes.put(

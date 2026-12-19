@@ -89,9 +89,12 @@ object Strategies30 {
         val obvDelta = MathIndicators.obvTrend(safeCandles)
 
         val recent20 = safeCandles.takeLast(min(20, safeCandles.size))
-        val support = recent20.minOf { it.low }
-        val resistance = recent20.maxOf { it.high }
-        val range = max(resistance - support, atr)
+        val rawSupport = recent20.minOf { it.low }
+        val rawResistance = recent20.maxOf { it.high }
+        val minSpread = atr.coerceAtLeast(last.close * 0.0005)
+        val support = if (rawResistance - rawSupport < minSpread * 0.3) last.close - minSpread else rawSupport
+        val resistance = if (rawResistance - rawSupport < minSpread * 0.3) last.close + minSpread else rawResistance
+        val range = max(resistance - support, minSpread)
 
         fun vote(
             id: Int,

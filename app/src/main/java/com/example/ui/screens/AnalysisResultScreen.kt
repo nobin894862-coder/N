@@ -218,15 +218,18 @@ fun AnalysisResultScreen(
                                 border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "একসাথে মিলেছে: ${report.matchedStrategiesCount} / ৩০ টি স্ট্র্যাটেজি",
+                                        text = "একসাথে মিলেছে: ${report.matchedStrategiesCount} / ৩০ স্ট্র্যাটেজি",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = accent,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     SmallPill(text = "${report.matchedStrategiesPct}% ঐকমত্য", color = BullionGold)
                                 }
                             }

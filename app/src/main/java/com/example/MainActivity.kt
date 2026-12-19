@@ -215,6 +215,7 @@ private fun SignalPulseApp(
                                     onSelectUserBias = viewModel::selectUserBias,
                                     onSelectCategory = viewModel::selectCategory,
                                     onQueryChange = viewModel::updateMarketQuery,
+                                    onManualPriceChange = viewModel::updateManualBrokerPrice,
                                     onToggleMarket = viewModel::toggleMarketSelection,
                                     onStartAnalysis = viewModel::startAnalysis,
                                     onTestBridge = viewModel::testBridgeConnection,
