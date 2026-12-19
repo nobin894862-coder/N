@@ -55,6 +55,7 @@ import com.example.ui.SignalPulseViewModel
 import com.example.ui.screens.AnalysisResultScreen
 import com.example.ui.screens.AnalyzeConfigureScreen
 import com.example.ui.screens.AnalyzeRunningScreen
+import com.example.ui.screens.ChartCameraScannerScreen
 import com.example.ui.screens.GuideScreen
 import com.example.ui.screens.HistoryTrackerScreen
 import com.example.ui.screens.StrategiesLibraryScreen
@@ -123,6 +124,18 @@ private fun SignalPulseApp(
     if (state.showWelcome) {
         WelcomeScreen(
             onStartClick = viewModel::enterAppFromWelcome,
+        )
+        return
+    }
+
+    if (state.chartScan.showCameraScanner) {
+        ChartCameraScannerScreen(
+            onCaptured = viewModel::onCameraBitmapCaptured,
+            onClose = viewModel::closeCameraScanner,
+            onError = { msg ->
+                viewModel.closeCameraScanner()
+                viewModel.showToast(msg)
+            },
         )
         return
     }
@@ -227,6 +240,17 @@ private fun SignalPulseApp(
                                     onAutoSelectFromBridge = viewModel::autoSelectFromBridge,
                                     onShowToast = viewModel::showToast,
                                     onReturnWelcome = viewModel::returnToWelcome,
+                                    onPickScreenshotUri = viewModel::onScreenshotSelected,
+                                    onOpenCamera = viewModel::openCameraScanner,
+                                    onClearScanImage = viewModel::clearScanImage,
+                                    onEditScanSymbol = viewModel::updateScanSymbol,
+                                    onEditScanPrice = viewModel::updateScanPrice,
+                                    onEditScanTimeframe = viewModel::updateScanTimeframe,
+                                    onRunVisionAnalysis = viewModel::runChartVisionAnalysis,
+                                    onClearVisionReport = viewModel::clearVisionReport,
+                                    onTrackVisionSignal = viewModel::trackVisionSignal,
+                                    onToggleChecklist = viewModel::toggleChecklistItem,
+                                    onResetChecklist = viewModel::resetChecklist,
                                 )
                                 AnalyzeStage.RUNNING -> AnalyzeRunningScreen(state = state)
                                 AnalyzeStage.RESULTS -> AnalysisResultScreen(
@@ -236,6 +260,8 @@ private fun SignalPulseApp(
                                     onRerunAnalysis = viewModel::startAnalysis,
                                     onTrackSignal = viewModel::trackSignal,
                                     onOpenHistory = { currentTab = SignalTab.HISTORY },
+                                    onToggleChecklist = viewModel::toggleChecklistItem,
+                                    onResetChecklist = viewModel::resetChecklist,
                                 )
                             }
                         }

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -94,7 +95,11 @@ import com.example.core.Broker
 import com.example.core.MarketCategory
 import com.example.core.MarketPair
 import com.example.core.TimeframeOption
+import com.example.core.VisionAnalysisReport
 import com.example.ui.SignalPulseUiState
+import com.example.ui.components.ChartScannerHeroCard
+import com.example.ui.components.ChartVisionResultCard
+import com.example.ui.components.PreTradeChecklistCard
 import com.example.ui.theme.BullionGold
 import com.example.ui.theme.CyanAiBright
 import com.example.ui.theme.EmeraldBright
@@ -140,6 +145,17 @@ fun AnalyzeConfigureScreen(
     onAutoSelectFromBridge: () -> Unit,
     onShowToast: (String) -> Unit,
     onReturnWelcome: () -> Unit,
+    onPickScreenshotUri: (Uri) -> Unit,
+    onOpenCamera: () -> Unit,
+    onClearScanImage: () -> Unit,
+    onEditScanSymbol: (String) -> Unit,
+    onEditScanPrice: (String) -> Unit,
+    onEditScanTimeframe: (TimeframeOption) -> Unit,
+    onRunVisionAnalysis: () -> Unit,
+    onClearVisionReport: () -> Unit,
+    onTrackVisionSignal: (VisionAnalysisReport) -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onResetChecklist: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showBridgeDialog by remember { mutableStateOf(false) }
@@ -205,6 +221,43 @@ fun AnalyzeConfigureScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Primary Pro Entry: Smart Screenshot & Camera Chart Scanner (OCR + Gemini Vision)
+                item(key = "chart_scanner_hero") {
+                    ChartScannerHeroCard(
+                        scan = state.chartScan,
+                        onPickScreenshotUri = onPickScreenshotUri,
+                        onOpenCamera = onOpenCamera,
+                        onClearImage = onClearScanImage,
+                        onEditSymbol = onEditScanSymbol,
+                        onEditPrice = onEditScanPrice,
+                        onEditTimeframe = onEditScanTimeframe,
+                        onRunVisionAnalysis = onRunVisionAnalysis,
+                        onPermissionDenied = onShowToast,
+                    )
+                }
+
+                // Chart Vision Report & Anti-Emotional Pre-Trade Checklist
+                val visionReport = state.chartScan.visionReport
+                if (visionReport != null) {
+                    item(key = "chart_vision_result") {
+                        ChartVisionResultCard(
+                            report = visionReport,
+                            previewBitmap = state.chartScan.previewBitmap,
+                            isTracked = visionReport.id in state.chartScan.trackedVisionIds,
+                            onTrackVision = { onTrackVisionSignal(visionReport) },
+                            onClearResult = onClearVisionReport,
+                        )
+                    }
+                    item(key = "vision_pre_trade_checklist") {
+                        PreTradeChecklistCard(
+                            items = state.checklist,
+                            lossStreak = state.historyAnalytics.currentLossStreak,
+                            onToggleItem = onToggleChecklist,
+                            onResetChecklist = onResetChecklist,
+                        )
+                    }
+                }
+
                 // Live In-Phone Bridge Status Banner
                 if (state.localBridge.running || state.localBridge.lastError != null) {
                     item {

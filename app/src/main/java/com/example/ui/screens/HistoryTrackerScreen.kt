@@ -29,15 +29,23 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -126,6 +134,50 @@ fun HistoryTrackerScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            // Analytics Segmented Tabs (only when history exists)
+            val analytics = state.historyAnalytics
+            var analyticsTab by rememberSaveable { mutableIntStateOf(0) }
+            if (state.history.isNotEmpty()) {
+                if (analytics.currentLossStreak >= 2) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CrimsonBright.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, CrimsonBright.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "সতর্কতা: টানা ${analytics.currentLossStreak} টি লস হয়েছে — নতুন এন্ট্রি নেওয়ার আগে বিরতি নিন ও চার্ট কোয়ালিটি যাচাই করুন।",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = CrimsonBright,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("সব রেকর্ড", "পেয়ার Win Rate", "টাইমফ্রেম").forEachIndexed { idx, label ->
+                        FilterChip(
+                            selected = analyticsTab == idx,
+                            onClick = { analyticsTab = idx },
+                            label = { Text(label, fontSize = 11.5.sp, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = ObsidianSurface,
+                                labelColor = TextSecondary,
+                                selectedContainerColor = BullionGold.copy(alpha = 0.2f),
+                                selectedLabelColor = BullionGold,
+                            ),
+                            modifier = Modifier.testTag("history_tab_$idx"),
+                        )
+                    }
+                }
+            }
+
             if (state.history.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -157,24 +209,136 @@ fun HistoryTrackerScreen(
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(state.history, key = { it.id }) { record ->
-                        HistoryRecordCard(
-                            record = record,
-                            nowMs = state.nowMs,
-                            isChecking = state.isCheckingLiveId == record.id,
-                            onCheckLive = { onCheckLive(record) },
-                            onMarkWin = { onMarkOutcome(record, TradeStatus.WIN) },
-                            onMarkLoss = { onMarkOutcome(record, TradeStatus.LOSS) },
-                            onDelete = { onDelete(record.id) },
-                        )
+                when (analyticsTab) {
+                    1 -> LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (analytics.bestPairSymbol != null || analytics.riskiestPairSymbol != null) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    analytics.bestPairSymbol?.let { best ->
+                                        SummaryStatCard("সেরা পেয়ার", best, EmeraldBright, Modifier.weight(1f))
+                                    }
+                                    analytics.riskiestPairSymbol?.let { risky ->
+                                        SummaryStatCard("ঝুঁকিপূর্ণ পেয়ার", risky, CrimsonBright, Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        items(analytics.byPair, key = { it.symbol }) { stat ->
+                            WinRateBreakdownRow(
+                                title = stat.symbol,
+                                wins = stat.wins,
+                                losses = stat.losses,
+                                pending = stat.pending,
+                                winRatePct = stat.winRatePct,
+                            )
+                        }
+                    }
+                    2 -> LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(analytics.byTimeframe, key = { it.timeframeCode }) { stat ->
+                            WinRateBreakdownRow(
+                                title = "${stat.timeframeCode} টাইমফ্রেম",
+                                wins = stat.wins,
+                                losses = stat.losses,
+                                pending = stat.pending,
+                                winRatePct = stat.winRatePct,
+                            )
+                        }
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(state.history, key = { it.id }) { record ->
+                            HistoryRecordCard(
+                                record = record,
+                                nowMs = state.nowMs,
+                                isChecking = state.isCheckingLiveId == record.id,
+                                onCheckLive = { onCheckLive(record) },
+                                onMarkWin = { onMarkOutcome(record, TradeStatus.WIN) },
+                                onMarkLoss = { onMarkOutcome(record, TradeStatus.LOSS) },
+                                onDelete = { onDelete(record.id) },
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WinRateBreakdownRow(
+    title: String,
+    wins: Int,
+    losses: Int,
+    pending: Int,
+    winRatePct: Int,
+) {
+    val settled = wins + losses
+    val color = when {
+        settled == 0 -> TextMuted
+        winRatePct >= 65 -> EmeraldBright
+        winRatePct >= 50 -> BullionGold
+        else -> CrimsonBright
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ObsidianSurface,
+        border = BorderStroke(1.dp, ObsidianOutline),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = TextPrimary,
+                )
+                Text(
+                    text = if (settled > 0) "$winRatePct%" else "চলমান",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = color,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { if (settled > 0) (winRatePct / 100f).coerceIn(0f, 1f) else 0f },
+                color = color,
+                trackColor = ObsidianSurfaceHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+            )
+            Text(
+                text = "WIN: $wins · LOSS: $losses · অপেক্ষমাণ: $pending",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
         }
     }
 }

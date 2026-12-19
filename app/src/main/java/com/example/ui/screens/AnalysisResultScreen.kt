@@ -64,6 +64,7 @@ import com.example.ui.components.BiasCrossCheckCard
 import com.example.ui.components.FourAgentCouncilCard
 import com.example.ui.components.MarketChartOverlayCard
 import com.example.ui.components.MultiSourceLivePriceCard
+import com.example.ui.components.PreTradeChecklistCard
 import com.example.ui.components.ProPlaybookCard
 import com.example.ui.components.SignalDirectionBadge
 import com.example.ui.components.SmallPill
@@ -93,6 +94,8 @@ fun AnalysisResultScreen(
     onRerunAnalysis: () -> Unit,
     onTrackSignal: (MarketAnalysisReport) -> Unit,
     onOpenHistory: () -> Unit,
+    onToggleChecklist: (String) -> Unit,
+    onResetChecklist: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val report = state.activeReport ?: return
@@ -397,6 +400,16 @@ fun AnalysisResultScreen(
                             }
                         }
                     }
+                }
+
+                // 8.5 Pre-Trade Discipline Checklist (anti-emotional gate)
+                item {
+                    PreTradeChecklistCard(
+                        items = state.checklist,
+                        lossStreak = state.historyAnalytics.currentLossStreak,
+                        onToggleItem = onToggleChecklist,
+                        onResetChecklist = onResetChecklist,
+                    )
                 }
 
                 // 9. Disclaimer

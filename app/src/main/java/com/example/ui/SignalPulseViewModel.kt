@@ -1,20 +1,28 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.adapters.ChartOcrEngine
 import com.example.adapters.GeminiMarketVerifier
+import com.example.adapters.GeminiVisionAnalyzer
 import com.example.adapters.LocalBridgeServer
 import com.example.adapters.LocalBridgeSnapshot
 import com.example.adapters.MultiMarketFeedClient
 import com.example.core.ALL_MARKETS
 import com.example.core.Broker
+import com.example.core.ChartScanUiState
+import com.example.core.HistoryAnalytics
 import com.example.core.LivePriceSourceQuote
 import com.example.core.MarketAnalysisCoordinator
 import com.example.core.MarketAnalysisReport
 import com.example.core.MarketCategory
 import com.example.core.MarketPair
+import com.example.core.OcrStatus
+import com.example.core.PreTradeChecklistItem
 import com.example.core.ProPlaybookEngine
 import com.example.core.SignalDirection
 import com.example.core.Strategies30
@@ -22,6 +30,9 @@ import com.example.core.TimeframeOption
 import com.example.core.TrackedSignalRecord
 import com.example.core.TradeStatus
 import com.example.core.UserBias
+import com.example.core.VisionAnalysisReport
+import com.example.core.computeHistoryAnalytics
+import com.example.core.defaultPreTradeChecklist
 import com.example.core.formatPrice
 import com.example.data.SignalHistoryRepository
 import com.example.data.SignalPreferences
@@ -77,9 +88,14 @@ data class SignalPulseUiState(
     val history: List<TrackedSignalRecord> = emptyList(),
     val isCheckingLiveId: String? = null,
     val nowMs: Long = System.currentTimeMillis(),
+    val chartScan: ChartScanUiState = ChartScanUiState(),
+    val checklist: List<PreTradeChecklistItem> = defaultPreTradeChecklist(),
 ) {
     val activeReport: MarketAnalysisReport?
         get() = reports.getOrNull(activeReportIndex) ?: reports.firstOrNull()
+
+    val historyAnalytics: HistoryAnalytics
+        get() = computeHistoryAnalytics(history)
 
     val selectedMarkets: List<MarketPair>
         get() = selectedMarketIds.mapNotNull { id -> ALL_MARKETS.firstOrNull { it.id == id } }
@@ -119,6 +135,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
 
     private val feedClient = MultiMarketFeedClient()
     private val geminiVerifier = GeminiMarketVerifier()
+    private val visionAnalyzer = GeminiVisionAnalyzer()
     private val historyRepo = SignalHistoryRepository(app)
     private val prefs = SignalPreferences(app)
     private val localBridgeServer = LocalBridgeServer()
@@ -223,6 +240,317 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showToast(message: String) {
         _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    // --- Chart Screenshot & Live Camera OCR + Gemini Vision Pipeline ---
+
+    fun openCameraScanner() {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(showCameraScanner = true)) }
+    }
+
+    fun closeCameraScanner() {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(showCameraScanner = false)) }
+    }
+
+    fun clearScanImage() {
+        _uiState.update {
+            it.copy(
+                chartScan = ChartScanUiState(
+                    editedTimeframe = it.selectedTimeframe,
+                    trackedVisionIds = it.chartScan.trackedVisionIds,
+                ),
+            )
+        }
+    }
+
+    fun clearVisionReport() {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(visionReport = null)) }
+    }
+
+    fun updateScanSymbol(value: String) {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(editedSymbol = value)) }
+    }
+
+    fun updateScanPrice(value: String) {
+        val cleaned = value.filter { it.isDigit() || it == '.' }
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(editedPrice = cleaned)) }
+    }
+
+    fun updateScanTimeframe(tf: TimeframeOption) {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(editedTimeframe = tf)) }
+    }
+
+    fun onScreenshotSelected(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chartScan = it.chartScan.copy(
+                        ocrStatus = OcrStatus.PARSING,
+                        ocrErrorBn = null,
+                        visionReport = null,
+                        sourceLabel = "গ্যালারি স্ক্রিনশট",
+                    ),
+                )
+            }
+            try {
+                val bmp = ChartOcrEngine.decodeScaledBitmap(getApplication(), uri, maxDim = 1440)
+                processCapturedChartBitmap(bmp, "গ্যালারি স্ক্রিনশট")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Screenshot decode failed", e)
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            ocrStatus = OcrStatus.ERROR,
+                            ocrErrorBn = e.localizedMessage ?: "ছবি লোড করা যায়নি।",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onCameraBitmapCaptured(bitmap: Bitmap) {
+        _uiState.update {
+            it.copy(
+                chartScan = it.chartScan.copy(
+                    showCameraScanner = false,
+                    ocrStatus = OcrStatus.PARSING,
+                    ocrErrorBn = null,
+                    visionReport = null,
+                    sourceLabel = "ক্যামেরা স্ক্যান",
+                ),
+            )
+        }
+        viewModelScope.launch {
+            processCapturedChartBitmap(bitmap, "ক্যামেরা স্ক্যান")
+        }
+    }
+
+    private suspend fun processCapturedChartBitmap(bitmap: Bitmap, label: String) {
+        _uiState.update {
+            it.copy(
+                chartScan = it.chartScan.copy(
+                    previewBitmap = bitmap,
+                    sourceLabel = label,
+                    ocrStatus = OcrStatus.PARSING,
+                    ocrErrorBn = null,
+                    visionReport = null,
+                ),
+            )
+        }
+        try {
+            val ocr = ChartOcrEngine.extractChartData(bitmap)
+            val parsedTf = TimeframeOption.entries.firstOrNull { it.code.equals(ocr.timeframeCode, ignoreCase = true) }
+                ?: _uiState.value.selectedTimeframe
+            _uiState.update {
+                val matchedId = ocr.matchedMarketId
+                it.copy(
+                    selectedMarketIds = if (matchedId != null) linkedSetOf(matchedId) else it.selectedMarketIds,
+                    chartScan = it.chartScan.copy(
+                        ocrStatus = OcrStatus.READY,
+                        ocrData = ocr,
+                        editedSymbol = ocr.detectedSymbol.ifBlank { it.selectedMarkets.firstOrNull()?.symbol.orEmpty() },
+                        editedPrice = ocr.detectedPrice,
+                        editedTimeframe = parsedTf,
+                    ),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "OCR failed", e)
+            _uiState.update {
+                it.copy(
+                    chartScan = it.chartScan.copy(
+                        ocrStatus = OcrStatus.ERROR,
+                        ocrErrorBn = "অন-ডিভাইস OCR ব্যর্থ হয়েছে — নিচে ম্যানুয়ালি পেয়ার/প্রাইস লিখে AI চালান।",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun runChartVisionAnalysis() {
+        val snapshot = _uiState.value
+        val scan = snapshot.chartScan
+        val bmp = scan.previewBitmap
+        if (bmp == null) {
+            showToast("প্রথমে একটি চার্ট স্ক্রিনশট আপলোড বা ক্যামেরা দিয়ে স্ক্যান করুন।")
+            return
+        }
+        if (scan.isAnalyzing) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    chartScan = it.chartScan.copy(
+                        isAnalyzing = true,
+                        analyzeProgressBn = "প্রাইস সমন্বয় ও Gemini Vision চলছে…",
+                        visionReport = null,
+                    ),
+                )
+            }
+            try {
+                val overridePrice = scan.editedPrice.toDoubleOrNull()?.takeIf { it > 0.0 && !it.isNaN() } ?: 0.0
+                val overrideSym = scan.editedSymbol.trim()
+                val matchedMarket = scan.ocrData.matchedMarketId?.let { id -> ALL_MARKETS.firstOrNull { it.id == id } }
+                    ?: ALL_MARKETS.firstOrNull { it.symbol.equals(overrideSym, ignoreCase = true) }
+                val decimals = matchedMarket?.decimals ?: scan.editedPrice.substringAfter('.', "").length.coerceIn(2, 5)
+
+                // Best-effort calibrated 30-strategy local context when pair matches one of our 50 markets
+                val calibratedReport = if (matchedMarket != null && overridePrice > 0.0) {
+                    val raw = feedClient.fetchCandles(
+                        market = matchedMarket,
+                        timeframe = scan.editedTimeframe,
+                    ).getOrNull()
+                    if (raw != null) {
+                        val ref = raw.candles.lastOrNull()?.close ?: overridePrice
+                        val delta = overridePrice - ref
+                        val shifted1m = raw.candles.map { c ->
+                            c.copy(
+                                open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
+                                high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
+                                low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
+                                close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
+                            )
+                        }
+                        val shifted5m = raw.candles5m.map { c ->
+                            c.copy(
+                                open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
+                                high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
+                                low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
+                                close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
+                            )
+                        }
+                        val playbook = ProPlaybookEngine.evaluate(matchedMarket, shifted1m, shifted5m, overridePrice, hasBridge5s = false)
+                        val eval = Strategies30.evaluateAll(shifted1m)
+                        val local = MarketAnalysisCoordinator.calculateLocalDecision(eval.votes, eval.technicals, playbook)
+                        MarketAnalysisCoordinator.blendReport(
+                            id = UUID.randomUUID().toString(),
+                            broker = snapshot.selectedBroker,
+                            market = matchedMarket,
+                            timeframe = scan.editedTimeframe,
+                            userBias = snapshot.selectedUserBias,
+                            dataSourceLabel = "স্ক্রিনশট OCR (${overridePrice.formatPrice(decimals)})",
+                            usedSearchFallback = false,
+                            candles = shifted1m,
+                            candles5m = shifted5m,
+                            currentPrice = overridePrice,
+                            medianLivePrice = overridePrice,
+                            liveQuotes = listOf(
+                                LivePriceSourceQuote(
+                                    sourceName = "স্ক্রিনশট OCR প্রাইস",
+                                    price = overridePrice,
+                                    latencyMs = 1L,
+                                    isBridge = true,
+                                ),
+                            ),
+                            changePct = raw.changePct,
+                            votes = eval.votes,
+                            technicals = eval.technicals,
+                            playbook = playbook,
+                            local = local,
+                            gemini = com.example.core.GeminiVerification(ok = false),
+                        )
+                    } else null
+                } else null
+
+                val visionReport = visionAnalyzer.analyzeChartImage(
+                    context = getApplication(),
+                    bitmap = bmp,
+                    broker = snapshot.selectedBroker,
+                    timeframe = scan.editedTimeframe,
+                    ocrData = scan.ocrData,
+                    overrideSymbol = overrideSym,
+                    overridePrice = overridePrice,
+                    decimals = decimals,
+                    calibratedQuantReport = calibratedReport,
+                )
+
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            isAnalyzing = false,
+                            analyzeProgressBn = "",
+                            visionReport = visionReport,
+                        ),
+                        toastMessage = "${visionReport.symbol} চার্ট বিশ্লেষণ সম্পন্ন ✓",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Chart vision analysis failed", e)
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            isAnalyzing = false,
+                            analyzeProgressBn = "",
+                        ),
+                        toastMessage = "চার্ট বিশ্লেষণে সমস্যা হয়েছে: ${e.localizedMessage?.take(90) ?: "আবার চেষ্টা করুন"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun trackVisionSignal(report: VisionAnalysisReport) {
+        if (report.id in _uiState.value.chartScan.trackedVisionIds) return
+        val now = System.currentTimeMillis()
+        val price = report.exactPrice
+        val pip = if (report.decimals <= 2) 0.1 else if (report.decimals == 3) 0.01 else 0.0001
+        val slOffset = pip * 8
+        val tpOffset = pip * 14
+        val sl = if (report.direction == SignalDirection.PUT_SELL) price + slOffset else (price - slOffset).coerceAtLeast(pip)
+        val tp = if (report.direction == SignalDirection.PUT_SELL) (price - tpOffset).coerceAtLeast(pip) else price + tpOffset
+        val record = TrackedSignalRecord(
+            id = report.id,
+            brokerName = report.broker.displayName,
+            marketId = report.marketId ?: report.symbol.replace(Regex("[^A-Z0-9]"), ""),
+            marketSymbol = report.symbol,
+            timeframeCode = report.timeframe.code,
+            direction = report.direction,
+            accuracyPct = report.confidencePct,
+            entryPrice = price,
+            stopLoss = sl,
+            takeProfit = tp,
+            exitPrice = null,
+            openedAtMs = now,
+            expiresAtMs = now + report.timeframe.expirySec * 1000L,
+            status = TradeStatus.PENDING,
+            geminiAligned = !report.usedOcrOnlyFallback,
+            noteBn = "স্ক্রিনশট ভিশন: ${report.candlePatternBn.take(60)}",
+            decimals = report.decimals,
+        )
+        viewModelScope.launch {
+            historyRepo.save(record)
+            _uiState.update {
+                it.copy(
+                    chartScan = it.chartScan.copy(
+                        trackedVisionIds = it.chartScan.trackedVisionIds + report.id,
+                    ),
+                    toastMessage = "${report.symbol} স্ক্রিনশট সিগন্যাল ট্র্যাকিংয়ে যুক্ত হয়েছে ✓",
+                )
+            }
+        }
+    }
+
+    // --- Pre-Trade Discipline Checklist ---
+
+    fun toggleChecklistItem(id: String) {
+        _uiState.update { state ->
+            state.copy(
+                checklist = state.checklist.map { item ->
+                    if (item.id == id) item.copy(checked = !item.checked) else item
+                },
+            )
+        }
+    }
+
+    fun resetChecklist() {
+        _uiState.update { it.copy(checklist = defaultPreTradeChecklist()) }
     }
 
     fun enterAppFromWelcome() {
