@@ -42,12 +42,14 @@ import com.example.core.MarketRiskGuards
 import com.example.core.SignalDirection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -55,15 +57,19 @@ import kotlin.math.abs
 private const val TAG = "ScreenScanOverlay"
 private const val CHANNEL_ID = "signal_pulse_overlay_scan"
 private const val NOTIFICATION_ID = 4901
+private const val AUTO_SCAN_INTERVAL_MS = 4_000L
 
 const val EXTRA_RESULT_CODE = "extra_result_code"
 const val EXTRA_RESULT_DATA = "extra_result_data"
+const val EXTRA_START_AUTO_LIVE = "extra_start_auto_live"
 const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
 
 /**
- * User-initiated MediaProjection foreground service displaying a sleek, clearly branded
- * draggable floating mini-bubble over broker charts (e.g. Quotex OTC) for one-tap live
- * on-device OCR + candlestick/wick pixel analysis.
+ * User-initiated MediaProjection foreground service offering BOTH:
+ *  1) One-tap manual scan via the draggable golden SP bubble, AND
+ *  2) Continuous screen-recorder-like Auto-Live Scan Mode (every 4s) with
+ *     3-frame temporal smoothing and a compact non-flickering top HUD bar
+ *     positioned safely above the chart candle ROI.
  */
 class ScreenScanOverlayService : Service() {
 
@@ -78,12 +84,26 @@ class ScreenScanOverlayService : Service() {
     private var bubbleView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var resultCardView: View? = null
-    private var resultParams: WindowManager.LayoutParams? = null
+    private var titleTvRef: TextView? = null
+    private var subTvRef: TextView? = null
+    private var reasonTvRef: TextView? = null
+    private var autoToggleTvRef: TextView? = null
+    private var cardBgRef: GradientDrawable? = null
 
     private var captureWidth = 720
     private var captureHeight = 1280
     private var captureDensity = 320
     private var isScanning = false
+    private var autoScanJob: Job? = null
+    private var autoLiveEnabled = false
+
+    // 3-frame rolling buffer so 1-second wick noise doesn't flip signals wildly
+    private val recentDirections = ArrayDeque<SignalDirection>()
+    private val recentConfidences = ArrayDeque<Int>()
+    private var lastOcrPair = ""
+    private var lastOcrPrice = ""
+    private var lastOcrPayout: Int? = null
+    private var scanCounter = 0
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -123,6 +143,7 @@ class ScreenScanOverlayService : Service() {
             @Suppress("DEPRECATION")
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
+        val startAutoLive = intent?.getBooleanExtra(EXTRA_START_AUTO_LIVE, true) ?: true
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
             Log.w(TAG, "Missing MediaProjection consent data; stopping overlay service.")
@@ -134,6 +155,9 @@ class ScreenScanOverlayService : Service() {
             setupProjection(resultCode, resultData)
             showFloatingBubble()
             _isRunning.value = true
+            if (startAutoLive) {
+                enableAutoLiveLoop()
+            }
         }.onFailure { err ->
             Log.e(TAG, "Failed to start overlay projection", err)
             stopOverlayCleanly()
@@ -150,7 +174,6 @@ class ScreenScanOverlayService : Service() {
         windowManager?.defaultDisplay?.getRealMetrics(dm)
         val rawW = dm.widthPixels.coerceAtLeast(360)
         val rawH = dm.heightPixels.coerceAtLeast(640)
-        // Downscale cleanly to keep capture fast & memory-light
         val scale = if (rawW > 720) 720f / rawW.toFloat() else 1f
         captureWidth = ((rawW * scale).toInt() / 2) * 2
         captureHeight = ((rawH * scale).toInt() / 2) * 2
@@ -180,14 +203,8 @@ class ScreenScanOverlayService : Service() {
         removeFloatingViews()
         val wm = windowManager ?: return
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val sizePx = dp(56)
+        val type = overlayWindowType()
+        val sizePx = dp(52)
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -196,15 +213,15 @@ class ScreenScanOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = dp(14)
-            y = dp(180)
+            x = dp(12)
+            y = dp(110)
         }
 
         val bubble = TextView(this).apply {
             text = "SP"
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#1A1300"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             contentDescription = "SignalPulse Live Chart Scanner"
             background = GradientDrawable().apply {
@@ -241,7 +258,7 @@ class ScreenScanOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) triggerOneTapScan()
+                    if (!moved) triggerScanFrame(hideCardTemporarily = false)
                     true
                 }
                 else -> false
@@ -253,42 +270,114 @@ class ScreenScanOverlayService : Service() {
         wm.addView(bubble, params)
     }
 
-    private fun triggerOneTapScan() {
+    private fun enableAutoLiveLoop() {
+        autoLiveEnabled = true
+        _isAutoLive.value = true
+        updateBubbleVisual(live = true, scanning = false)
+        ensureLiveHudCard(
+            title = "● LIVE স্ক্যানার চালু…",
+            subtitle = "Quotex / OTC চার্ট স্ক্রিনে রাখুন",
+            reason = "প্রতি ৪ সেকেন্ডে স্বয়ংক্রিয়ভাবে ক্যান্ডেল, উইক ও প্রাইস বিশ্লেষণ হচ্ছে।",
+            accentHex = "#22D3EE",
+        )
+        autoScanJob?.cancel()
+        autoScanJob = serviceScope.launch {
+            delay(500L)
+            while (isActive && autoLiveEnabled) {
+                triggerScanFrame(hideCardTemporarily = false)
+                delay(AUTO_SCAN_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun pauseAutoLiveLoop() {
+        autoLiveEnabled = false
+        _isAutoLive.value = false
+        autoScanJob?.cancel()
+        autoScanJob = null
+        updateBubbleVisual(live = false, scanning = false)
+        autoToggleTvRef?.text = "▶ লাইভ চালু"
+        autoToggleTvRef?.setTextColor(Color.parseColor("#34D399"))
+    }
+
+    private fun toggleAutoLive() {
+        if (autoLiveEnabled) pauseAutoLiveLoop() else enableAutoLiveLoop()
+    }
+
+    private fun updateBubbleVisual(live: Boolean, scanning: Boolean) {
+        val b = bubbleView as? TextView ?: return
+        b.text = when {
+            scanning -> "…"
+            live -> "●"
+            else -> "SP"
+        }
+        b.setTextColor(if (live) Color.WHITE else Color.parseColor("#1A1300"))
+        b.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (live) Color.parseColor("#DC2626") else Color.parseColor("#F5B700"))
+            setStroke(dp(2), Color.parseColor(if (live) "#34D399" else "#22D3EE"))
+        }
+    }
+
+    private fun triggerScanFrame(hideCardTemporarily: Boolean) {
         if (isScanning) return
         isScanning = true
-        (bubbleView as? TextView)?.text = "…"
+        updateBubbleVisual(live = autoLiveEnabled, scanning = true)
 
         serviceScope.launch {
             try {
-                // Temporarily hide overlay widgets so we capture the clean underlying broker chart
-                bubbleView?.visibility = View.INVISIBLE
-                resultCardView?.visibility = View.INVISIBLE
-                delay(140L)
+                if (hideCardTemporarily) {
+                    resultCardView?.visibility = View.INVISIBLE
+                    delay(90L)
+                }
 
                 val frame = captureCurrentFrame()
-                bubbleView?.visibility = View.VISIBLE
+                if (hideCardTemporarily) resultCardView?.visibility = View.VISIBLE
 
                 if (frame == null) {
-                    showFloatingVerdict(
-                        title = "WAIT / ক্যাপচার হয়নি",
-                        subtitle = "চার্ট স্ক্রিনে রেখে আবার ট্যাপ করুন।",
-                        reason = "স্ক্রিন ফ্রেম পাওয়া যায়নি — আবার চেষ্টা করুন।",
+                    ensureLiveHudCard(
+                        title = if (autoLiveEnabled) "● LIVE · অপেক্ষা করছে…" else "WAIT / ক্যাপচার হয়নি",
+                        subtitle = "চার্ট স্ক্রিনে আনুন",
+                        reason = "নতুন ফ্রেম প্রস্তুত নয় — চার্ট খোলা রেখে অপেক্ষা করুন।",
                         accentHex = "#F59E0B",
                     )
                     return@launch
                 }
 
-                val ocr = withContext(Dispatchers.Default) {
-                    runCatching { ChartOcrEngine.extractChartData(frame) }.getOrNull()
+                scanCounter++
+                // Run heavy ML Kit OCR on every 1st scan or every 2nd auto tick to stay super smooth & cool
+                val runOcrNow = !autoLiveEnabled || scanCounter == 1 || scanCounter % 2 == 0
+                if (runOcrNow) {
+                    val ocr = withContext(Dispatchers.Default) {
+                        runCatching { ChartOcrEngine.extractChartData(frame) }.getOrNull()
+                    }
+                    if (ocr != null) {
+                        if (ocr.detectedSymbol.isNotBlank()) lastOcrPair = ocr.detectedSymbol
+                        if (ocr.detectedPrice.isNotBlank()) lastOcrPrice = ocr.detectedPrice
+                        if (ocr.payoutPct != null) lastOcrPayout = ocr.payoutPct
+                    }
                 }
-                val scan = ChartVisualPixelAnalyzer.analyze(frame, ChartCropMode.FULL_APP)
-                val isOtc = ocr?.detectedSymbol?.contains("OTC", ignoreCase = true) == true
-                val session = MarketRiskGuards.evaluateSessionAndNews(isOtc = isOtc)
 
-                val payoutBlocked = ocr?.payoutPct != null && ocr.payoutPct in 10..79
+                val scan = ChartVisualPixelAnalyzer.analyze(frame, ChartCropMode.FULL_APP)
+                frame.recycle()
+
+                // Temporal 3-frame smoothing so 1-second candle flickers don't cause false flip-flops
+                recentDirections.addLast(scan.direction)
+                recentConfidences.addLast(scan.confidencePct)
+                while (recentDirections.size > 3) recentDirections.removeFirst()
+                while (recentConfidences.size > 3) recentConfidences.removeFirst()
+
+                val smoothedDir = computeSmoothedDirection(recentDirections)
+                val avgConf = recentConfidences.average().toInt().coerceIn(35, 90)
+                val stabilityCount = recentDirections.count { it == smoothedDir }
+
+                val isOtc = lastOcrPair.contains("OTC", ignoreCase = true)
+                val session = MarketRiskGuards.evaluateSessionAndNews(isOtc = isOtc)
+                val payoutBlocked = lastOcrPayout != null && lastOcrPayout!! in 10..79
+
                 val finalDir = when {
                     payoutBlocked || session.isNewsRiskWindow -> SignalDirection.WAIT_HOLD
-                    else -> scan.direction
+                    else -> smoothedDir
                 }
 
                 val accent = when (finalDir) {
@@ -297,42 +386,52 @@ class ScreenScanOverlayService : Service() {
                     SignalDirection.WAIT_HOLD -> "#F59E0B"
                 }
 
-                val header = buildString {
+                val livePrefix = if (autoLiveEnabled) "● LIVE · " else ""
+                val title = buildString {
+                    append(livePrefix)
                     append(finalDir.labelEn)
                     append(" · ")
-                    append(if (payoutBlocked || session.isNewsRiskWindow) "45%" else "${scan.confidencePct}%")
-                }
-                val sub = buildString {
-                    append(ocr?.detectedSymbol?.ifBlank { "লাইভ চার্ট" } ?: "লাইভ চার্ট")
-                    if (!ocr?.detectedPrice.isNullOrBlank()) append(" · ${ocr?.detectedPrice}")
-                    if (ocr?.payoutPct != null) append(" · ${ocr.payoutPct}%")
-                }
-                val reason = when {
-                    payoutBlocked -> "পেআউট মাত্র ${ocr?.payoutPct}% (৮০%-এর নিচে) — NO TRADE নিরাপদ!"
-                    session.isNewsRiskWindow -> session.newsWarningBn ?: "নিউজ ঝুঁকি — অপেক্ষা করুন।"
-                    finalDir == SignalDirection.WAIT_HOLD -> scan.riskReasonsBn.firstOrNull() ?: "মার্কেট চপি/মিশ্র — অপেক্ষা করুন।"
-                    else -> scan.matchedReasonsBn.firstOrNull() ?: scan.candlePatternBn
+                    append(if (payoutBlocked || session.isNewsRiskWindow) "45%" else "$avgConf%")
                 }
 
-                showFloatingVerdict(
-                    title = header,
+                val sub = buildString {
+                    append(lastOcrPair.ifBlank { "লাইভ চার্ট" })
+                    if (lastOcrPrice.isNotBlank()) append(" · $lastOcrPrice")
+                    if (lastOcrPayout != null) append(" · $lastOcrPayout%")
+                    if (autoLiveEnabled) append(" · স্থিতি $stabilityCount/${recentDirections.size}")
+                }
+
+                val reason = when {
+                    payoutBlocked -> "পেআউট মাত্র $lastOcrPayout% (৮০%-এর নিচে) — NO TRADE নিরাপদ!"
+                    session.isNewsRiskWindow -> session.newsWarningBn ?: "নিউজ ঝুঁকি — অপেক্ষা করুন।"
+                    finalDir == SignalDirection.WAIT_HOLD -> scan.riskReasonsBn.firstOrNull() ?: "মার্কেট চপি/মিশ্র — অপেক্ষা করুন।"
+                    else -> "${scan.matchedReasonsBn.firstOrNull() ?: scan.candlePatternBn} | ${scan.wickSummaryBn}"
+                }
+
+                ensureLiveHudCard(
+                    title = title,
                     subtitle = sub,
-                    reason = "$reason\n${scan.wickSummaryBn}",
+                    reason = reason,
                     accentHex = accent,
                 )
             } catch (e: Exception) {
-                Log.e(TAG, "One-tap screen scan failed", e)
-                showFloatingVerdict(
-                    title = "স্ক্যান ব্যর্থ",
-                    subtitle = "SignalPulse লাইভ স্ক্যান",
-                    reason = e.localizedMessage?.take(80) ?: "আবার ট্যাপ করুন।",
-                    accentHex = "#F59E0B",
-                )
+                Log.e(TAG, "Screen scan frame failed", e)
             } finally {
-                bubbleView?.visibility = View.VISIBLE
-                (bubbleView as? TextView)?.text = "SP"
+                updateBubbleVisual(live = autoLiveEnabled, scanning = false)
                 isScanning = false
             }
+        }
+    }
+
+    private fun computeSmoothedDirection(buffer: ArrayDeque<SignalDirection>): SignalDirection {
+        if (buffer.isEmpty()) return SignalDirection.WAIT_HOLD
+        val buys = buffer.count { it == SignalDirection.CALL_BUY }
+        val sells = buffer.count { it == SignalDirection.PUT_SELL }
+        return when {
+            buys >= 2 -> SignalDirection.CALL_BUY
+            sells >= 2 -> SignalDirection.PUT_SELL
+            buffer.size == 1 -> buffer.last()
+            else -> SignalDirection.WAIT_HOLD
         }
     }
 
@@ -356,42 +455,51 @@ class ScreenScanOverlayService : Service() {
         }
     }
 
-    private fun showFloatingVerdict(
+    /**
+     * Updates the floating HUD card in-place (ZERO blinking or window add/remove flicker!)
+     * Anchored near the very top edge, safely above the candle ROI.
+     */
+    private fun ensureLiveHudCard(
         title: String,
         subtitle: String,
         reason: String,
         accentHex: String,
     ) {
         val wm = windowManager ?: return
-        removeResultCard()
-
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
+        if (resultCardView != null) {
+            titleTvRef?.text = title
+            titleTvRef?.setTextColor(Color.parseColor(accentHex))
+            subTvRef?.text = subtitle
+            reasonTvRef?.text = reason
+            cardBgRef?.setStroke(dp(2), Color.parseColor(accentHex))
+            autoToggleTvRef?.text = if (autoLiveEnabled) "⏸ পজ" else "▶ লাইভ চালু"
+            autoToggleTvRef?.setTextColor(Color.parseColor(if (autoLiveEnabled) "#F59E0B" else "#34D399"))
+            return
         }
 
         val params = WindowManager.LayoutParams(
-            dp(278),
+            dp(294),
             WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(76)
+            y = dp(34)
         }
+
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(14).toFloat()
+            setColor(Color.parseColor("#E60B101B"))
+            setStroke(dp(2), Color.parseColor(accentHex))
+        }
+        cardBgRef = bg
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#EE0B101B"))
-                setStroke(dp(2), Color.parseColor(accentHex))
-            }
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = bg
             elevation = dp(10).toFloat()
         }
 
@@ -403,16 +511,17 @@ class ScreenScanOverlayService : Service() {
         val titleTv = TextView(this).apply {
             text = title
             setTextColor(Color.parseColor(accentHex))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        titleTvRef = titleTv
 
         val closeTv = TextView(this).apply {
             text = "✕"
             setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(dp(10), dp(4), dp(4), dp(4))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(10), dp(2), dp(2), dp(2))
             setOnClickListener { removeResultCard() }
         }
 
@@ -422,43 +531,47 @@ class ScreenScanOverlayService : Service() {
         val subTv = TextView(this).apply {
             text = subtitle
             setTextColor(Color.parseColor("#F5B700"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(3), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(2))
         }
+        subTvRef = subTv
 
         val reasonTv = TextView(this).apply {
             text = reason
             setTextColor(Color.parseColor("#F1F5F9"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            maxLines = 2
         }
+        reasonTvRef = reasonTv
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(4), 0, 0)
         }
 
         val stopBtn = TextView(this).apply {
-            text = "স্ক্যানার বন্ধ"
+            text = "বন্ধ করুন"
             setTextColor(Color.parseColor("#FB7185"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { stopOverlayCleanly() }
         }
 
-        val rescanBtn = TextView(this).apply {
-            text = "আবার স্ক্যান"
-            setTextColor(Color.parseColor("#22D3EE"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        val autoToggleTv = TextView(this).apply {
+            text = if (autoLiveEnabled) "⏸ পজ" else "▶ লাইভ চালু"
+            setTextColor(Color.parseColor(if (autoLiveEnabled) "#F59E0B" else "#34D399"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(6), dp(6), dp(6))
-            setOnClickListener { triggerOneTapScan() }
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+            setOnClickListener { toggleAutoLive() }
         }
+        autoToggleTvRef = autoToggleTv
 
         btnRow.addView(stopBtn)
-        btnRow.addView(rescanBtn)
+        btnRow.addView(autoToggleTv)
 
         card.addView(topRow)
         card.addView(subTv)
@@ -466,15 +579,25 @@ class ScreenScanOverlayService : Service() {
         card.addView(btnRow)
 
         resultCardView = card
-        resultParams = params
         wm.addView(card, params)
+    }
+
+    private fun overlayWindowType(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    } else {
+        @Suppress("DEPRECATION")
+        WindowManager.LayoutParams.TYPE_PHONE
     }
 
     private fun removeResultCard() {
         val v = resultCardView ?: return
         runCatching { windowManager?.removeView(v) }
         resultCardView = null
-        resultParams = null
+        titleTvRef = null
+        subTvRef = null
+        reasonTvRef = null
+        autoToggleTvRef = null
+        cardBgRef = null
     }
 
     private fun removeFloatingViews() {
@@ -486,6 +609,10 @@ class ScreenScanOverlayService : Service() {
     }
 
     private fun releaseProjection() {
+        autoScanJob?.cancel()
+        autoScanJob = null
+        autoLiveEnabled = false
+        _isAutoLive.value = false
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
@@ -499,6 +626,7 @@ class ScreenScanOverlayService : Service() {
 
     private fun stopOverlayCleanly() {
         _isRunning.value = false
+        _isAutoLive.value = false
         removeFloatingViews()
         releaseProjection()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -533,7 +661,7 @@ class ScreenScanOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("SignalPulse লাইভ চার্ট স্ক্যানার চালু")
-            .setContentText("Quotex বা ব্রোকার চার্টের ওপর ভাসমান SP বাটনে ট্যাপ করুন।")
+            .setContentText("প্রতি ৪ সেকেন্ডে অটো-স্ক্যান চলছে — থামাতে ট্যাপ করুন।")
             .setContentIntent(openIntent)
             .addAction(0, "বন্ধ করুন", stopIntent)
             .setOngoing(true)
@@ -545,6 +673,7 @@ class ScreenScanOverlayService : Service() {
 
     override fun onDestroy() {
         _isRunning.value = false
+        _isAutoLive.value = false
         serviceScope.cancel()
         removeFloatingViews()
         releaseProjection()
@@ -555,10 +684,14 @@ class ScreenScanOverlayService : Service() {
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
-        fun start(context: Context, resultCode: Int, data: Intent) {
+        private val _isAutoLive = MutableStateFlow(false)
+        val isAutoLive: StateFlow<Boolean> = _isAutoLive.asStateFlow()
+
+        fun start(context: Context, resultCode: Int, data: Intent, startAutoLive: Boolean = true) {
             val intent = Intent(context, ScreenScanOverlayService::class.java).apply {
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
+                putExtra(EXTRA_START_AUTO_LIVE, startAutoLive)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

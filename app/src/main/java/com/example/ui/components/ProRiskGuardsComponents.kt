@@ -170,14 +170,19 @@ fun FloatingOverlayLauncherCard(
 ) {
     val context = LocalContext.current
     val overlayRunning by ScreenScanOverlayService.isRunning.collectAsStateWithLifecycle()
+    val autoLiveOn by ScreenScanOverlayService.isAutoLive.collectAsStateWithLifecycle()
+    var pendingAutoLive by remember { mutableStateOf(true) }
 
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { res ->
         val data = res.data
         if (res.resultCode == Activity.RESULT_OK && data != null) {
-            ScreenScanOverlayService.start(context, res.resultCode, data)
-            onToast("ভাসমান SP স্ক্যানার চালু হয়েছে! এখন Quotex/OTC চার্ট খুলে SP বাটনে ট্যাপ করুন।")
+            ScreenScanOverlayService.start(context, res.resultCode, data, startAutoLive = pendingAutoLive)
+            onToast(
+                if (pendingAutoLive) "● LIVE অটো-স্ক্যান চালু হয়েছে! Quotex চার্ট খুলে রাখলেই প্রতি ৪ সেকেন্ডে রেজাল্ট দেখাবে।"
+                else "ভাসমান SP বাটন চালু হয়েছে! চার্ট খুলে SP বাটনে ট্যাপ করুন।",
+            )
         } else {
             onToast("স্ক্রিন ক্যাপচার অনুমতি দেওয়া হয়নি।")
         }
@@ -189,6 +194,17 @@ fun FloatingOverlayLauncherCard(
         launchOverlayFlow(context, onToast) { intent -> projectionLauncher.launch(intent) }
     }
 
+    fun triggerStart(autoLive: Boolean) {
+        pendingAutoLive = autoLive
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchOverlayFlow(context, onToast) { intent -> projectionLauncher.launch(intent) }
+        }
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -197,73 +213,92 @@ fun FloatingOverlayLauncherCard(
         color = ObsidianSurface,
         border = BorderStroke(1.dp, if (overlayRunning) EmeraldBright.copy(alpha = 0.7f) else CyanAiBright.copy(alpha = 0.45f)),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = (if (overlayRunning) EmeraldBright else CyanAiBright).copy(alpha = 0.16f),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PictureInPictureAlt,
-                    contentDescription = null,
-                    tint = if (overlayRunning) EmeraldBright else CyanAiBright,
-                    modifier = Modifier.padding(8.dp).size(20.dp),
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = (if (overlayRunning) EmeraldBright else CyanAiBright).copy(alpha = 0.16f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                        contentDescription = null,
+                        tint = if (overlayRunning) EmeraldBright else CyanAiBright,
+                        modifier = Modifier.padding(8.dp).size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (overlayRunning && autoLiveOn) "● LIVE অটো-স্ক্যান চলছে" else "লাইভ স্ক্রিন-রেকর্ড স্ক্যানার (OTC চার্ট)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (overlayRunning && autoLiveOn) EmeraldBright else TextPrimary,
+                    )
+                    Text(
+                        text = if (overlayRunning) {
+                            "স্ক্রিন খোলা রাখলেই প্রতি ৪ সেকেন্ডে আপডেট হবে — কার্ড থেকে Pause/বন্ধ করতে পারবেন।"
+                        } else {
+                            "স্ক্রিন রেকর্ডের মতো Quotex চার্ট চালু রেখেই রিয়েল-টাইম ক্যান্ডেল, উইক ও প্রাইস বিশ্লেষণ!"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "এক-ক্লিক ভাসমান স্ক্যানার (OTC চার্ট)",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TextPrimary,
-                )
-                Text(
-                    text = if (overlayRunning) {
-                        "SP বাটন চালু আছে — যেকোনো ব্রোকার চার্টে ট্যাপ করে সাথে সাথে স্ক্যান করুন।"
-                    } else {
-                        "স্ক্রিনশট না তুলেই সরাসরি Quotex চার্টের ওপর ভাসমান বাটন দিয়ে স্ক্যান।"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-            }
+
             if (overlayRunning) {
                 OutlinedButton(
                     onClick = {
                         ScreenScanOverlayService.stop(context)
-                        onToast("ভাসমান স্ক্যানার বন্ধ করা হয়েছে।")
+                        onToast("লাইভ স্ক্রিন স্ক্যানার বন্ধ করা হয়েছে।")
                     },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, CrimsonBright),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.height(48.dp).testTag("stop_overlay_button"),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("stop_overlay_button"),
                 ) {
-                    Icon(Icons.Rounded.StopCircle, contentDescription = null, tint = CrimsonBright, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("বন্ধ", color = CrimsonBright, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    Icon(Icons.Rounded.StopCircle, contentDescription = null, tint = CrimsonBright, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("লাইভ স্ক্যানার বন্ধ করুন", color = CrimsonBright, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
             } else {
-                Button(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            launchOverlayFlow(context, onToast) { intent -> projectionLauncher.launch(intent) }
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CyanAiBright,
-                        contentColor = ObsidianBg,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.height(48.dp).testTag("start_overlay_button"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("চালু করুন", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                    Button(
+                        onClick = { triggerStart(autoLive = true) },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BullionGold,
+                            contentColor = OnBullionGold,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.35f).height(48.dp).testTag("start_auto_live_overlay_button"),
+                    ) {
+                        Text(
+                            text = "● লাইভ অটো-স্ক্যান",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { triggerStart(autoLive = false) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CyanAiBright),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("start_overlay_button"),
+                    ) {
+                        Text(
+                            text = "একবার স্ক্যান",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = CyanAiBright,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
