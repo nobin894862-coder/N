@@ -59,6 +59,7 @@ import com.example.core.TrackedSignalRecord
 import com.example.core.TradeStatus
 import com.example.core.formatPrice
 import com.example.ui.SignalPulseUiState
+import com.example.ui.components.CloudJournalBackupCard
 import com.example.ui.components.SmallPill
 import com.example.ui.components.accentColor
 import com.example.ui.theme.AmberHold
@@ -84,6 +85,8 @@ fun HistoryTrackerScreen(
     onCheckLive: (TrackedSignalRecord) -> Unit,
     onMarkOutcome: (TrackedSignalRecord, TradeStatus) -> Unit,
     onDelete: (String) -> Unit,
+    onRestoreFromCloud: (List<TrackedSignalRecord>) -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val wins = state.history.count { it.status == TradeStatus.WIN }
@@ -134,6 +137,16 @@ fun HistoryTrackerScreen(
             }
 
             Spacer(Modifier.height(8.dp))
+
+            // Cloud Trade Journal Backup (Firestore + Google Sign-In)
+            CloudJournalBackupCard(
+                localRecords = state.history,
+                onRestoreFromCloud = onRestoreFromCloud,
+                onShowToast = onShowToast,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+
+            Spacer(Modifier.height(6.dp))
 
             // Analytics Segmented Tabs (only when history exists)
             val analytics = state.historyAnalytics

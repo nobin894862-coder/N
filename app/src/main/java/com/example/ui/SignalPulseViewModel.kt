@@ -40,8 +40,13 @@ import com.example.core.VisionAnalysisReport
 import com.example.core.computeHistoryAnalytics
 import com.example.core.defaultPreTradeChecklist
 import com.example.core.formatPrice
+import com.example.cloud.CloudJournalRepository
 import com.example.data.SignalHistoryRepository
 import com.example.data.SignalPreferences
+import com.example.overlay.ChartRoiBounds
+import com.example.overlay.ChartRoiStore
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -206,6 +211,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                         cooldownUntilMs = cfg.cooldownUntilMs,
                     )
                 }
+                ChartRoiStore.update(cfg.chartRoi)
                 localBridgeServer.stop()
             }
         }
@@ -793,9 +799,69 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         )
         viewModelScope.launch {
             historyRepo.save(record)
+            syncSaveToCloudIfSignedIn(record)
             _uiState.update {
                 it.copy(toastMessage = "${record.marketSymbol} (${snap.direction.labelEn}) হিস্ট্রিতে ট্র্যাক হয়েছে ✓")
             }
+        }
+    }
+
+    fun resetChartRoi() {
+        viewModelScope.launch {
+            val def = ChartRoiBounds.PHONE_DEFAULT
+            prefs.saveChartRoi(def)
+            ChartRoiStore.update(def)
+            showToast("চার্ট এরিয়া ডিফল্ট মোবাইল সাইজে রিসেট হয়েছে।")
+        }
+    }
+
+    fun restoreFromCloud(cloudRecords: List<TrackedSignalRecord>) {
+        if (cloudRecords.isEmpty()) return
+        viewModelScope.launch {
+            val existingIds = _uiState.value.history.map { it.id }.toSet()
+            var restored = 0
+            for (rec in cloudRecords) {
+                if (rec.id !in existingIds) {
+                    historyRepo.save(rec)
+                    restored++
+                }
+            }
+            showToast(
+                if (restored > 0) "ক্লাউড থেকে $restored টি রেকর্ড রিস্টোর হয়েছে ✓"
+                else "সব ক্লাউড রেকর্ড আগে থেকেই ফোনে আছে।",
+            )
+        }
+    }
+
+    private suspend fun syncSaveToCloudIfSignedIn(record: TrackedSignalRecord) {
+        val ctx = getApplication<Application>()
+        if (runCatching { FirebaseApp.getApps(ctx).isNotEmpty() }.getOrDefault(false) &&
+            !FirebaseAuth.getInstance().currentUser?.uid.isNullOrBlank()
+        ) {
+            CloudJournalRepository(ctx).saveNewOrKeepExisting(record)
+        }
+    }
+
+    private suspend fun syncUpdateToCloudIfSignedIn(
+        id: String,
+        status: TradeStatus,
+        exitPrice: Double?,
+        noteBn: String,
+    ) {
+        val ctx = getApplication<Application>()
+        if (runCatching { FirebaseApp.getApps(ctx).isNotEmpty() }.getOrDefault(false) &&
+            !FirebaseAuth.getInstance().currentUser?.uid.isNullOrBlank()
+        ) {
+            CloudJournalRepository(ctx).updateOutcome(id, status, exitPrice, noteBn)
+        }
+    }
+
+    private suspend fun syncDeleteFromCloudIfSignedIn(id: String) {
+        val ctx = getApplication<Application>()
+        if (runCatching { FirebaseApp.getApps(ctx).isNotEmpty() }.getOrDefault(false) &&
+            !FirebaseAuth.getInstance().currentUser?.uid.isNullOrBlank()
+        ) {
+            CloudJournalRepository(ctx).deleteRecord(id)
         }
     }
 
@@ -1267,6 +1333,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                 TradeStatus.PENDING -> "পেন্ডিং অবস্থায় ফিরিয়ে আনা হয়েছে"
             }
             historyRepo.updateOutcome(record.id, status, record.exitPrice, note)
+            syncUpdateToCloudIfSignedIn(record.id, status, record.exitPrice, note)
             _uiState.update {
                 it.copy(toastMessage = "${record.marketSymbol}: ${status.labelBn}")
             }
@@ -1354,6 +1421,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                 val prefix = if (isAuto) "অটো চেক ($sourceTag)" else "চেক ($sourceTag)"
                 val note = "$prefix: ${record.entryPrice.formatPrice(record.decimals)} -> ${livePrice.formatPrice(record.decimals)}"
                 historyRepo.updateOutcome(record.id, status, livePrice, note)
+                syncUpdateToCloudIfSignedIn(record.id, status, livePrice, note)
                 _uiState.update {
                     it.copy(
                         isCheckingLiveId = null,
@@ -1372,7 +1440,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteHistoryRecord(id: String) {
-        viewModelScope.launch { historyRepo.delete(id) }
+        viewModelScope.launch {
+            historyRepo.delete(id)
+            syncDeleteFromCloudIfSignedIn(id)
+        }
     }
 
     override fun onCleared() {

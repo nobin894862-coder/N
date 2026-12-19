@@ -33,6 +33,7 @@ class LiveChartZoneOverlayView(context: Context) : View(context) {
     private var smcLabelBn: String = ""
     private var devilsVetoed: Boolean = false
     private var showLabels: Boolean = true
+    private var roiBounds: ChartRoiBounds = ChartRoiBounds.PHONE_DEFAULT
 
     private val sellerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -91,6 +92,7 @@ class LiveChartZoneOverlayView(context: Context) : View(context) {
         roundNumberLabel: String,
         smcLabelBn: String,
         devilsVetoed: Boolean,
+        roi: ChartRoiBounds = ChartRoiStore.current(),
     ) {
         this.zones = zones
         this.decimals = decimals.coerceIn(2, 5)
@@ -100,6 +102,7 @@ class LiveChartZoneOverlayView(context: Context) : View(context) {
         this.roundNumberLabel = roundNumberLabel
         this.smcLabelBn = smcLabelBn
         this.devilsVetoed = devilsVetoed
+        this.roiBounds = roi.clamped()
         invalidate()
     }
 
@@ -109,11 +112,11 @@ class LiveChartZoneOverlayView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w < 100f || h < 160f) return
 
-        // Align precisely with FULL_APP chart ROI in ChartVisualPixelAnalyzer
-        val leftX = w * 0.05f
-        val rightX = w * 0.84f
-        val topY = h * 0.19f
-        val bottomY = h * 0.72f
+        // Align precisely with calibrated ChartRoiBounds shared with ChartVisualPixelAnalyzer
+        val leftX = w * roiBounds.left
+        val rightX = w * roiBounds.right
+        val topY = h * roiBounds.top
+        val bottomY = h * roiBounds.bottom
         val roiH = (bottomY - topY).coerceAtLeast(1f)
 
         // Subtle cyan corner ticks marking active AI vision scan area

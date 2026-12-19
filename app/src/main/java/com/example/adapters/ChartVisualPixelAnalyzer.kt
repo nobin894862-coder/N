@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import com.example.core.ChartCropMode
 import com.example.core.SignalDirection
+import com.example.overlay.ChartRoiBounds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -50,15 +51,21 @@ object ChartVisualPixelAnalyzer {
     suspend fun analyze(
         bitmap: Bitmap,
         cropMode: ChartCropMode = ChartCropMode.FULL_APP,
+        customRoi: ChartRoiBounds? = null,
     ): VisualCandleScanResult = withContext(Dispatchers.Default) {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 80 || h < 80) return@withContext emptyResult("ছবিটির রেজোলিউশন খুব কম।")
 
-        val (lxF, rxF, tyF, byF) = when (cropMode) {
-            ChartCropMode.FULL_APP -> floatArrayOf(0.08f, 0.80f, 0.19f, 0.72f)
-            ChartCropMode.TIGHT_CHART -> floatArrayOf(0.04f, 0.92f, 0.08f, 0.88f)
-            ChartCropMode.WIDE_DESKTOP -> floatArrayOf(0.06f, 0.86f, 0.15f, 0.80f)
+        val (lxF, rxF, tyF, byF) = if (customRoi != null) {
+            val safe = customRoi.clamped()
+            floatArrayOf(safe.left, safe.right, safe.top, safe.bottom)
+        } else {
+            when (cropMode) {
+                ChartCropMode.FULL_APP -> floatArrayOf(0.08f, 0.80f, 0.19f, 0.72f)
+                ChartCropMode.TIGHT_CHART -> floatArrayOf(0.04f, 0.92f, 0.08f, 0.88f)
+                ChartCropMode.WIDE_DESKTOP -> floatArrayOf(0.06f, 0.86f, 0.15f, 0.80f)
+            }
         }
 
         val leftX = (w * lxF).toInt().coerceIn(0, w - 1)

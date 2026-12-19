@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "JournalCloudRecord": {
+      "title": "JournalCloudRecord",
+      "description": "Cloud backup of a user's tracked trading signal record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "brokerName": {
+          "type": "string",
+          "description": "Broker label such as Quotex."
+        },
+        "marketId": {
+          "type": "string",
+          "description": "Normalized market pair identifier."
+        },
+        "marketSymbol": {
+          "type": "string",
+          "description": "Display symbol such as EUR/USD OTC."
+        },
+        "timeframeCode": {
+          "type": "string",
+          "description": "Timeframe code such as M1, M5, H1, S5."
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["CALL_BUY", "PUT_SELL", "WAIT_HOLD"],
+          "description": "Signal direction."
+        },
+        "accuracyPct": {
+          "type": "integer",
+          "description": "Estimated accuracy percentage (0-100)."
+        },
+        "entryPrice": {
+          "type": "number",
+          "description": "Signal entry price."
+        },
+        "stopLoss": {
+          "type": "number",
+          "description": "Reference stop-loss price."
+        },
+        "takeProfit": {
+          "type": "number",
+          "description": "Reference take-profit price."
+        },
+        "exitPrice": {
+          "type": "number",
+          "description": "Optional settled exit price."
+        },
+        "openedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when signal was opened."
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when signal expires."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "WIN", "LOSS", "DRAW"],
+          "description": "Trade settlement status."
+        },
+        "geminiAligned": {
+          "type": "boolean",
+          "description": "Whether Gemini AI aligned with the signal."
+        },
+        "noteBn": {
+          "type": "string",
+          "description": "Bengali analysis or settlement note."
+        },
+        "decimals": {
+          "type": "integer",
+          "description": "Price decimal precision (0-10)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "brokerName",
+        "marketId",
+        "marketSymbol",
+        "timeframeCode",
+        "direction",
+        "accuracyPct",
+        "entryPrice",
+        "stopLoss",
+        "takeProfit",
+        "openedAtMs",
+        "expiresAtMs",
+        "status",
+        "geminiAligned",
+        "noteBn",
+        "decimals",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/journal/{recordId}": {
+      "schema": { "$ref": "#/entities/JournalCloudRecord" },
+      "description": "Per-user isolated cloud trade journal records synced from SignalPulse."
+    }
+  }
+}

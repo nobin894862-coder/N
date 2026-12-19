@@ -279,6 +279,7 @@ private fun SignalPulseApp(
                                     onStartCooldown = { viewModel.startCooldown(15) },
                                     onClearCooldown = viewModel::clearCooldown,
                                     onTrackLiveSnapshot = viewModel::trackLiveSnapshot,
+                                    onResetChartRoi = viewModel::resetChartRoi,
                                 )
                                 AnalyzeStage.RUNNING -> AnalyzeRunningScreen(state = state)
                                 AnalyzeStage.RESULTS -> AnalysisResultScreen(
@@ -300,6 +301,8 @@ private fun SignalPulseApp(
                         onCheckLive = viewModel::checkLiveOutcome,
                         onMarkOutcome = viewModel::markManualOutcome,
                         onDelete = viewModel::deleteHistoryRecord,
+                        onRestoreFromCloud = viewModel::restoreFromCloud,
+                        onShowToast = viewModel::showToast,
                         modifier = Modifier.weight(1f),
                     )
                     SignalTab.GUIDE -> GuideScreen(modifier = Modifier.weight(1f))

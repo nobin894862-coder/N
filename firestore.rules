@@ -1,0 +1,83 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidJournalRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.brokerName is string && data.brokerName.size() >= 1 && data.brokerName.size() <= 60 &&
+        data.marketId is string && data.marketId.size() >= 1 && data.marketId.size() <= 60 &&
+        data.marketSymbol is string && data.marketSymbol.size() >= 1 && data.marketSymbol.size() <= 40 &&
+        data.timeframeCode is string && data.timeframeCode.size() >= 1 && data.timeframeCode.size() <= 10 &&
+        data.direction in ['CALL_BUY', 'PUT_SELL', 'WAIT_HOLD'] &&
+        data.accuracyPct is int && data.accuracyPct >= 0 && data.accuracyPct <= 100 &&
+        data.entryPrice is number && data.entryPrice >= 0 &&
+        data.stopLoss is number && data.stopLoss >= 0 &&
+        data.takeProfit is number && data.takeProfit >= 0 &&
+        (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice >= 0)) &&
+        data.openedAtMs is int && data.openedAtMs >= 0 &&
+        data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+        data.status in ['PENDING', 'WIN', 'LOSS', 'DRAW'] &&
+        data.geminiAligned is bool &&
+        data.noteBn is string && data.noteBn.size() <= 500 &&
+        data.decimals is int && data.decimals >= 0 && data.decimals <= 10 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/journal/{recordId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(recordId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(recordId) &&
+        incoming().keys().hasAll([
+          'userId', 'brokerName', 'marketId', 'marketSymbol', 'timeframeCode',
+          'direction', 'accuracyPct', 'entryPrice', 'stopLoss', 'takeProfit',
+          'openedAtMs', 'expiresAtMs', 'status', 'geminiAligned', 'noteBn',
+          'decimals', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'brokerName', 'marketId', 'marketSymbol', 'timeframeCode',
+          'direction', 'accuracyPct', 'entryPrice', 'stopLoss', 'takeProfit',
+          'exitPrice', 'openedAtMs', 'expiresAtMs', 'status', 'geminiAligned',
+          'noteBn', 'decimals', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidJournalRecord(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(recordId) &&
+        isValidJournalRecord(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'exitPrice', 'noteBn', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(recordId);
+    }
+  }
+}

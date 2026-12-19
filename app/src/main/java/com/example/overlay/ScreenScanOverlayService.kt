@@ -54,9 +54,12 @@ import com.example.core.SignalDirection
 import com.example.core.Strategies30
 import com.example.core.TimeframeOption
 import com.example.core.TrackedSignalRecord
+import com.example.cloud.CloudJournalRepository
 import com.example.core.TradeStatus
 import com.example.data.SignalHistoryRepository
+import com.example.data.SignalPreferences
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +107,7 @@ class ScreenScanOverlayService : Service() {
     private val feedClient by lazy { MultiMarketFeedClient() }
     private val geminiVision by lazy { GeminiVisionAnalyzer() }
     private val historyRepo by lazy { SignalHistoryRepository(applicationContext) }
+    private val prefs by lazy { SignalPreferences(applicationContext) }
     private val alertEngine by lazy { LiveAlertEngine(applicationContext) }
     private val pushTracker = FormingCandlePushTracker()
     private val zoneMemory = KeyLevelZoneMemory()
@@ -111,6 +115,7 @@ class ScreenScanOverlayService : Service() {
 
     private var cachedHistory: List<TrackedSignalRecord> = emptyList()
     private var zonesOverlayView: LiveChartZoneOverlayView? = null
+    private var calibratorOverlayView: ChartRoiCalibratorOverlayView? = null
 
     private var windowManager: WindowManager? = null
     private var mediaProjection: MediaProjection? = null
@@ -206,6 +211,22 @@ class ScreenScanOverlayService : Service() {
                 linesBtnTv?.text = if (visible) "📈" else "📉"
             }
         }
+        serviceScope.launch {
+            prefs.configFlow.collect { cfg ->
+                ChartRoiStore.update(cfg.chartRoi)
+            }
+        }
+        serviceScope.launch {
+            _calibratorRequested.collect { requested ->
+                if (requested) {
+                    _calibratorRequested.value = false
+                    if (_isRunning.value) {
+                        removeDetailCard()
+                        showChartRoiCalibrator()
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -251,7 +272,7 @@ class ScreenScanOverlayService : Service() {
                 isAutoLive = startAutoLive,
                 alertsEnabled = _alertsEnabled.value,
                 zonesOverlayVisible = _zonesOverlayVisible.value,
-                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ v5.0 স্ক্যান শুরু হচ্ছে…",
+                marketConditionBn = "চার্ট স্ক্রিনে আনুন — লাইভ v6.0 স্ক্যান শুরু হচ্ছে…",
             )
             if (startAutoLive) {
                 enableAutoLiveLoop()
@@ -443,6 +464,43 @@ class ScreenScanOverlayService : Service() {
         zonesOverlayView = null
     }
 
+    private fun showChartRoiCalibrator() {
+        removeChartRoiCalibrator()
+        val wm = windowManager ?: return
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        val view = ChartRoiCalibratorOverlayView(
+            context = this,
+            initialBounds = ChartRoiStore.current(),
+            onSave = { savedBounds ->
+                serviceScope.launch {
+                    prefs.saveChartRoi(savedBounds)
+                    ChartRoiStore.update(savedBounds)
+                }
+                removeChartRoiCalibrator()
+                zonesOverlayView?.invalidate()
+                triggerScanFrame(forcedSlot = null, forceGemini = false)
+            },
+            onCancel = {
+                removeChartRoiCalibrator()
+            },
+        )
+        calibratorOverlayView = view
+        runCatching { wm.addView(view, params) }
+    }
+
+    private fun removeChartRoiCalibrator() {
+        val v = calibratorOverlayView ?: return
+        runCatching { windowManager?.removeView(v) }
+        calibratorOverlayView = null
+    }
+
     private fun enableAutoLiveLoop() {
         autoLiveEnabled = true
         _isAutoLive.value = true
@@ -521,7 +579,11 @@ class ScreenScanOverlayService : Service() {
                     }
                 }
 
-                val scan = ChartVisualPixelAnalyzer.analyze(frame, ChartCropMode.FULL_APP)
+                val scan = ChartVisualPixelAnalyzer.analyze(
+                    bitmap = frame,
+                    cropMode = ChartCropMode.FULL_APP,
+                    customRoi = ChartRoiStore.current(),
+                )
                 val now = System.currentTimeMillis()
 
                 // 1) Store into multi-timeframe slot memory (1H / 5M / 1M / 5S)
@@ -745,6 +807,7 @@ class ScreenScanOverlayService : Service() {
                 )
 
                 _liveSnapshot.value = snap
+                MultiPairHeatmapStore.record(snap)
                 renderBubble(snap)
                 renderDetailCard(snap)
                 zonesOverlayView?.updateState(
@@ -756,6 +819,7 @@ class ScreenScanOverlayService : Service() {
                     roundNumberLabel = keyZones.roundNumberNoteBn,
                     smcLabelBn = smcStruct.codeLabel,
                     devilsVetoed = devil.vetoToWait,
+                    roi = ChartRoiStore.current(),
                 )
 
                 // 9) Fire tactile vibration / voice cue with smart deduplication
@@ -938,11 +1002,19 @@ class ScreenScanOverlayService : Service() {
             expiresAtMs = now + 60_000L,
             status = TradeStatus.PENDING,
             geminiAligned = snap.geminiAligned,
-            noteBn = "v4 (${snap.activeSlot.code}, ${snap.matchedProCount}/7): ${snap.pushLabelBn.take(40)}",
+            noteBn = "v6 (${snap.activeSlot.code}, ${snap.matchedProCount}/7): ${snap.pushLabelBn.take(40)}",
             decimals = snap.decimals,
         )
         serviceScope.launch {
             historyRepo.save(record)
+            // Optional silent cloud backup when user has signed in with Google
+            runCatching {
+                if (FirebaseApp.getApps(applicationContext).isNotEmpty() &&
+                    !FirebaseAuth.getInstance().currentUser?.uid.isNullOrBlank()
+                ) {
+                    CloudJournalRepository(applicationContext).saveNewOrKeepExisting(record)
+                }
+            }
             trackBtnTv?.text = "ট্র্যাকড ✓"
             trackBtnTv?.setTextColor(Color.parseColor("#34D399"))
             delay(2000L)
@@ -1038,6 +1110,16 @@ class ScreenScanOverlayService : Service() {
         }
         hdrAiTv = aiTv
 
+        val calTv = TextView(this).apply {
+            text = "📐"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(dp(5), dp(2), dp(2), dp(2))
+            setOnClickListener {
+                removeDetailCard()
+                showChartRoiCalibrator()
+            }
+        }
+
         val linesTv = TextView(this).apply {
             text = if (_zonesOverlayVisible.value) "📈" else "📉"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -1064,6 +1146,7 @@ class ScreenScanOverlayService : Service() {
         }
         hdrRow.addView(pairTv)
         hdrRow.addView(aiTv)
+        hdrRow.addView(calTv)
         hdrRow.addView(linesTv)
         hdrRow.addView(sndTv)
         hdrRow.addView(minBtn)
@@ -1410,6 +1493,7 @@ class ScreenScanOverlayService : Service() {
 
     private fun removeFloatingViews() {
         removeDetailCard()
+        removeChartRoiCalibrator()
         removeChartZonesOverlay()
         val b = bubbleContainer ?: return
         runCatching { windowManager?.removeView(b) }
@@ -1477,7 +1561,7 @@ class ScreenScanOverlayService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("SignalPulse Live Brain v5.0 চালু")
+            .setContentTitle("SignalPulse Live Brain v6.0 চালু")
             .setContentText("ভাসমান UP/DOWN লোগোতে ট্যাপ করে সম্পূর্ণ AI রিপোর্ট দেখুন।")
             .setContentIntent(openIntent)
             .addAction(0, "বন্ধ করুন", stopIntent)
@@ -1512,6 +1596,8 @@ class ScreenScanOverlayService : Service() {
         private val _zonesOverlayVisible = MutableStateFlow(true)
         val zonesOverlayVisible: StateFlow<Boolean> = _zonesOverlayVisible.asStateFlow()
 
+        private val _calibratorRequested = MutableStateFlow(false)
+
         private val _liveSnapshot = MutableStateFlow(LiveScanSnapshot())
         val liveSnapshot: StateFlow<LiveScanSnapshot> = _liveSnapshot.asStateFlow()
 
@@ -1523,6 +1609,10 @@ class ScreenScanOverlayService : Service() {
         fun setZonesOverlayVisible(visible: Boolean) {
             _zonesOverlayVisible.value = visible
             _liveSnapshot.value = _liveSnapshot.value.copy(zonesOverlayVisible = visible)
+        }
+
+        fun requestRoiCalibration() {
+            _calibratorRequested.value = true
         }
 
         fun start(context: Context, resultCode: Int, data: Intent, startAutoLive: Boolean = true) {

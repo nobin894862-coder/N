@@ -66,13 +66,17 @@ import com.example.core.TimeframeOption
 import com.example.core.UserBias
 import com.example.core.VisionAnalysisReport
 import com.example.overlay.CandlePushState
+import com.example.overlay.ChartRoiStore
 import com.example.overlay.LiveScanSnapshot
 import com.example.overlay.LiveTimeframeSlot
+import com.example.overlay.MultiPairHeatmapStore
 import com.example.overlay.ScreenScanOverlayService
 import com.example.overlay.TimerUrgency
 import com.example.ui.SignalPulseUiState
+import com.example.ui.components.ChartAreaCalibrationBar
 import com.example.ui.components.FloatingOverlayLauncherCard
 import com.example.ui.components.MoneyManagementGuardCard
+import com.example.ui.components.MultiPairHeatmapCard
 import com.example.ui.components.SessionAndNewsGuardBanner
 import com.example.ui.theme.AmberHold
 import com.example.ui.theme.BullionGold
@@ -130,10 +134,16 @@ fun AnalyzeConfigureScreen(
     onStartCooldown: () -> Unit = {},
     onClearCooldown: () -> Unit = {},
     onTrackLiveSnapshot: (LiveScanSnapshot) -> Unit = {},
+    onResetChartRoi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val liveSnap by ScreenScanOverlayService.liveSnapshot.collectAsStateWithLifecycle()
+    val roiBounds by ChartRoiStore.bounds.collectAsStateWithLifecycle()
+    val heatmapEntries by MultiPairHeatmapStore.entries.collectAsStateWithLifecycle()
+    val historyByPair = remember(state.historyAnalytics.byPair) {
+        state.historyAnalytics.byPair.associateBy { it.symbol.trim().uppercase() }
+    }
     val hasCloudAi = remember(context) {
         try {
             com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()
@@ -222,11 +232,40 @@ fun AnalyzeConfigureScreen(
                     FloatingOverlayLauncherCard(onToast = onShowToast)
                 }
 
+                // Draggable Chart Area Calibration Bar (Phones / Tablets / Foldables)
+                item(key = "chart_roi_calibrator_bar") {
+                    ChartAreaCalibrationBar(
+                        bounds = roiBounds,
+                        overlayRunning = liveSnap.isRunning,
+                        onCalibrateClick = {
+                            if (liveSnap.isRunning) {
+                                ScreenScanOverlayService.requestRoiCalibration()
+                                onShowToast("চার্ট এরিয়া ক্যালিব্রেশন চালু হয়েছে — ব্রোকার অ্যাপে গিয়ে ৪ কোণা টানুন।")
+                            } else {
+                                onShowToast("আগে উপরের 'লাইভ অটো-স্ক্যান' চালু করুন, তারপর ক্যালিব্রেট করুন।")
+                            }
+                        },
+                        onResetClick = onResetChartRoi,
+                    )
+                }
+
                 // Live Synced Multi-Timeframe Signal Dashboard
                 item(key = "live_mtf_dashboard") {
                     LiveMultiTimeframeDashboardCard(
                         snap = liveSnap,
                         onTrackClick = { onTrackLiveSnapshot(liveSnap) },
+                    )
+                }
+
+                // Real-Time Multi-Pair Heatmap Scanner
+                item(key = "multi_pair_heatmap") {
+                    MultiPairHeatmapCard(
+                        entries = heatmapEntries,
+                        historyByPair = historyByPair,
+                        onClearHeatmap = {
+                            MultiPairHeatmapStore.clear()
+                            onShowToast("হিটম্যাপ তালিকা পরিষ্কার হয়েছে।")
+                        },
                     )
                 }
 
@@ -297,7 +336,7 @@ private fun LiveMultiTimeframeDashboardCard(
                             .background(if (snap.isRunning) EmeraldBright else TextMuted, CircleShape),
                     )
                 Text(
-                    text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ ব্রেন v5.0 ড্যাশবোর্ড",
+                    text = if (snap.isRunning) snap.pairSymbol.ifBlank { "লাইভ চার্ট" } else "লাইভ ব্রেন v6.0 ড্যাশবোর্ড",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = TextPrimary,
                 )
