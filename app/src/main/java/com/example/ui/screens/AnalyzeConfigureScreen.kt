@@ -49,11 +49,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -127,8 +129,17 @@ fun AnalyzeConfigureScreen(
     onTrackVisionSignal: (VisionAnalysisReport) -> Unit,
     onToggleChecklist: (String) -> Unit,
     onResetChecklist: () -> Unit,
+    onOpenFullVisionResult: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val hasCloudAi = remember(context) {
+        try {
+            com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -203,6 +214,7 @@ fun AnalyzeConfigureScreen(
                             isTracked = visionReport.id in state.chartScan.trackedVisionIds,
                             onTrackVision = { onTrackVisionSignal(visionReport) },
                             onClearResult = onClearVisionReport,
+                            onOpenFullReport = onOpenFullVisionResult,
                         )
                     }
                     val quant = visionReport.calibratedQuantReport
@@ -723,7 +735,11 @@ fun AnalyzeConfigureScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CyanAiBright, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text("Gemini Ready", style = MaterialTheme.typography.labelSmall, color = CyanAiBright)
+                        Text(
+                            text = if (hasCloudAi) "Gemini AI Ready" else "Vision + 30 Strat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyanAiBright,
+                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))

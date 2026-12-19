@@ -56,6 +56,7 @@ import com.example.ui.screens.AnalysisResultScreen
 import com.example.ui.screens.AnalyzeConfigureScreen
 import com.example.ui.screens.AnalyzeRunningScreen
 import com.example.ui.screens.ChartCameraScannerScreen
+import com.example.ui.screens.ChartVisionResultScreen
 import com.example.ui.screens.GuideScreen
 import com.example.ui.screens.HistoryTrackerScreen
 import com.example.ui.screens.StrategiesLibraryScreen
@@ -136,6 +137,29 @@ private fun SignalPulseApp(
                 viewModel.closeCameraScanner()
                 viewModel.showToast(msg)
             },
+        )
+        return
+    }
+
+    val visionReport = state.chartScan.visionReport
+    if (state.chartScan.showFullVisionResult && visionReport != null) {
+        ChartVisionResultScreen(
+            report = visionReport,
+            previewBitmap = state.chartScan.previewBitmap,
+            isTracked = visionReport.id in state.chartScan.trackedVisionIds,
+            checklist = state.checklist,
+            lossStreak = state.historyAnalytics.currentLossStreak,
+            onTrackVision = { viewModel.trackVisionSignal(visionReport) },
+            onOpenHistory = {
+                viewModel.closeFullVisionResult()
+                currentTab = SignalTab.HISTORY
+            },
+            onAnalyzeAnother = {
+                viewModel.clearScanImage()
+            },
+            onBack = viewModel::closeFullVisionResult,
+            onToggleChecklist = viewModel::toggleChecklistItem,
+            onResetChecklist = viewModel::resetChecklist,
         )
         return
     }
@@ -246,6 +270,7 @@ private fun SignalPulseApp(
                                     onTrackVisionSignal = viewModel::trackVisionSignal,
                                     onToggleChecklist = viewModel::toggleChecklistItem,
                                     onResetChecklist = viewModel::resetChecklist,
+                                    onOpenFullVisionResult = viewModel::openFullVisionResult,
                                 )
                                 AnalyzeStage.RUNNING -> AnalyzeRunningScreen(state = state)
                                 AnalyzeStage.RESULTS -> AnalysisResultScreen(

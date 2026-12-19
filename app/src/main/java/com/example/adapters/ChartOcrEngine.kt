@@ -276,6 +276,14 @@ object ChartOcrEngine {
                 m.isOtc == prefersOtc && mb.startsWith(prefix)
             }?.let { return it }
         }
+        // Final fallback: compact alphanumeric scan (handles "USDBDT", "EUR USD", etc.)
+        val compact = fullUpper.replace(Regex("[^A-Z0-9]"), "")
+        ALL_MARKETS
+            .filter { it.isOtc == prefersOtc }
+            .firstOrNull { m ->
+                val base = m.id.replace("_", "").replace("OTC", "")
+                base.length >= 6 && compact.contains(base)
+            }?.let { return it }
         return null
     }
 }

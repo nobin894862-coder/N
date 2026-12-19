@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RocketLaunch
@@ -49,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -422,23 +425,25 @@ fun ChartScannerHeroCard(
                             }
                         }
 
-                        // Primary Vision Analysis Trigger
+                        // Primary Start Analysis Trigger (Bold Bullion Gold)
                         Button(
                             onClick = onRunVisionAnalysis,
                             enabled = !scan.isAnalyzing,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = CyanAiBright,
-                                contentColor = ObsidianBg,
+                                containerColor = BullionGold,
+                                contentColor = OnBullionGold,
+                                disabledContainerColor = BullionGold.copy(alpha = 0.72f),
+                                disabledContentColor = OnBullionGold,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(54.dp)
                                 .testTag("run_vision_analysis_button"),
                         ) {
                             if (scan.isAnalyzing) {
                                 CircularProgressIndicator(
-                                    color = ObsidianBg,
+                                    color = OnBullionGold,
                                     strokeWidth = 2.5.dp,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -446,13 +451,35 @@ fun ChartScannerHeroCard(
                                 Text(
                                     text = scan.analyzeProgressBn.ifBlank { "বিশ্লেষণ চলছে…" },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             } else {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "চার্ট বিশ্লেষণ শুরু করুন (OCR + AI)",
+                                    text = "Start Analysis (বিশ্লেষণ শুরু করুন)",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        if (scan.isAnalyzing) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { scan.analyzeProgressFloat.coerceIn(0.08f, 1f) },
+                                    color = BullionGold,
+                                    trackColor = ObsidianBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                )
+                                Text(
+                                    text = "${(scan.analyzeProgressFloat * 100).toInt().coerceIn(5, 99)}% · ${scan.analyzeProgressBn.ifBlank { "ক্যান্ডেল ও স্ট্র্যাটেজি যাচাই হচ্ছে…" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanAiBright,
                                 )
                             }
                         }
@@ -641,6 +668,7 @@ fun ChartVisionResultCard(
     isTracked: Boolean,
     onTrackVision: () -> Unit,
     onClearResult: () -> Unit,
+    onOpenFullReport: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val accent = report.direction.accentColor()
@@ -742,50 +770,122 @@ fun ChartVisionResultCard(
                 }
             }
 
+            if (report.visualStatsBn.isNotBlank()) {
+                Text(
+                    text = report.visualStatsBn,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                    color = TextSecondary,
+                )
+            }
+
+            if (report.whyDecisionTitleBn.isNotBlank() || report.whyDecisionBodyBn.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = accent.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = report.whyDecisionTitleBn.ifBlank { "বিশ্লেষণের মূল কারণ" },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = accent,
+                        )
+                        Text(
+                            text = report.whyDecisionBodyBn.ifBlank { report.summaryBn },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             if (report.usedOcrOnlyFallback && !report.errorNoteBn.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = AmberHold.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, AmberHold.copy(alpha = 0.45f)),
+                    color = CyanAiBright.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, CyanAiBright.copy(alpha = 0.32f)),
                 ) {
-                    Text(
-                        text = report.errorNoteBn,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AmberHold,
+                    Row(
                         modifier = Modifier.padding(10.dp),
-                    )
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = CyanAiBright,
+                            modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                        )
+                        Text(
+                            text = report.errorNoteBn,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
             VisionInfoRow(Icons.Rounded.TrendingUp, "ক্যান্ডেল প্যাটার্ন", report.candlePatternBn)
             VisionInfoRow(Icons.Rounded.RocketLaunch, "ট্রেন্ড ও স্ট্রাকচার", report.trendBn)
             VisionInfoRow(Icons.Rounded.Shield, "মূল জোন (S/R · SMC)", report.keyZonesBn)
-            VisionInfoRow(Icons.Rounded.AutoAwesome, "সারসংক্ষেপ", report.summaryBn)
-            VisionInfoRow(Icons.Rounded.WarningAmber, "এন্ট্রি ও সতর্কতা", "${report.entryAdviceBn} ${report.warningsBn}")
 
-            Button(
-                onClick = onTrackVision,
-                enabled = !isTracked,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isTracked) ObsidianSurfaceHigh else BullionGold,
-                    contentColor = if (isTracked) EmeraldBright else OnBullionGold,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("track_vision_signal_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = if (isTracked) Icons.Rounded.CheckCircle else Icons.Rounded.TrackChanges,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (isTracked) "ট্র্যাকিংয়ে যুক্ত আছে ✓" else "এই স্ক্রিনশট সিগন্যাল ট্র্যাক করুন (Win/Loss)",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                )
+                OutlinedButton(
+                    onClick = onOpenFullReport,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CyanAiBright.copy(alpha = 0.7f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("open_full_vision_report_button"),
+                ) {
+                    Icon(Icons.Rounded.OpenInFull, contentDescription = null, tint = CyanAiBright, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "সম্পূর্ণ রিপোর্ট",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = CyanAiBright,
+                        maxLines = 1,
+                    )
+                }
+
+                Button(
+                    onClick = onTrackVision,
+                    enabled = !isTracked,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isTracked) ObsidianSurfaceHigh else BullionGold,
+                        contentColor = if (isTracked) EmeraldBright else OnBullionGold,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .testTag("track_vision_signal_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isTracked) Icons.Rounded.CheckCircle else Icons.Rounded.TrackChanges,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isTracked) "ট্র্যাকড ✓" else "ট্র্যাক করুন",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

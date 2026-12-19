@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.adapters.ChartOcrEngine
+import com.example.adapters.ChartVisualPixelAnalyzer
 import com.example.adapters.GeminiMarketVerifier
 import com.example.adapters.GeminiVisionAnalyzer
 import com.example.adapters.LocalBridgeServer
@@ -277,7 +278,28 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearVisionReport() {
-        _uiState.update { it.copy(chartScan = it.chartScan.copy(visionReport = null)) }
+        _uiState.update {
+            it.copy(
+                chartScan = it.chartScan.copy(
+                    visionReport = null,
+                    showFullVisionResult = false,
+                ),
+            )
+        }
+    }
+
+    fun openFullVisionResult() {
+        _uiState.update {
+            if (it.chartScan.visionReport != null) {
+                it.copy(chartScan = it.chartScan.copy(showFullVisionResult = true))
+            } else {
+                it
+            }
+        }
+    }
+
+    fun closeFullVisionResult() {
+        _uiState.update { it.copy(chartScan = it.chartScan.copy(showFullVisionResult = false)) }
     }
 
     fun updateScanSymbol(value: String) {
@@ -400,44 +422,73 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     chartScan = it.chartScan.copy(
                         isAnalyzing = true,
-                        analyzeProgressBn = "প্রাইস সমন্বয় ও Gemini Vision চলছে…",
+                        analyzeProgressFloat = 0.22f,
+                        analyzeProgressBn = "ক্যান্ডেলস্টিক পিক্সেল স্ক্যান চলছে…",
                         visionReport = null,
+                        showFullVisionResult = false,
                     ),
                 )
             }
             try {
+                val visualScan = ChartVisualPixelAnalyzer.analyze(bmp)
+
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            analyzeProgressFloat = 0.48f,
+                            analyzeProgressBn = "প্রাইস ও ৩০ স্ট্র্যাটেজি সমন্বয় চলছে…",
+                        ),
+                    )
+                }
+
                 val overridePrice = scan.editedPrice.toDoubleOrNull()?.takeIf { it > 0.0 && !it.isNaN() } ?: 0.0
                 val overrideSym = scan.editedSymbol.trim()
+                val strippedSym = overrideSym.uppercase().replace(Regex("[^A-Z0-9]"), "")
                 val matchedMarket = scan.ocrData.matchedMarketId?.let { id -> ALL_MARKETS.firstOrNull { it.id == id } }
                     ?: ALL_MARKETS.firstOrNull { it.symbol.equals(overrideSym, ignoreCase = true) }
+                    ?: strippedSym.takeIf { it.length >= 6 }?.let { compact ->
+                        ALL_MARKETS.firstOrNull { m ->
+                            val mid = m.id.replace("_", "")
+                            mid == compact || mid.replace("OTC", "") == compact.replace("OTC", "")
+                        }
+                    }
                 val decimals = matchedMarket?.decimals ?: scan.editedPrice.substringAfter('.', "").length.coerceIn(2, 5)
 
-                // Best-effort calibrated 30-strategy local context when pair matches one of our 50 markets
-                val calibratedReport = if (matchedMarket != null && overridePrice > 0.0) {
+                // Calibrated 30-strategy local context whenever pair matches one of our 50 markets (even if OCR missed price)
+                val calibratedReport = if (matchedMarket != null) {
                     val raw = feedClient.fetchCandles(
                         market = matchedMarket,
                         timeframe = scan.editedTimeframe,
                     ).getOrNull()
-                    if (raw != null) {
+                    if (raw != null && raw.candles.isNotEmpty()) {
                         val ref = raw.candles.lastOrNull()?.close ?: overridePrice
-                        val delta = overridePrice - ref
-                        val shifted1m = raw.candles.map { c ->
-                            c.copy(
-                                open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
-                                high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
-                                low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
-                                close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
-                            )
+                        val effectivePrice = if (overridePrice > 0.0) overridePrice else ref
+                        val delta = if (overridePrice > 0.0) overridePrice - ref else 0.0
+                        val shifted1m = if (delta != 0.0) {
+                            raw.candles.map { c ->
+                                c.copy(
+                                    open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
+                                )
+                            }
+                        } else {
+                            raw.candles
                         }
-                        val shifted5m = raw.candles5m.map { c ->
-                            c.copy(
-                                open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
-                                high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
-                                low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
-                                close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
-                            )
+                        val shifted5m = if (delta != 0.0) {
+                            raw.candles5m.map { c ->
+                                c.copy(
+                                    open = (c.open + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    high = (c.high + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    low = (c.low + delta).coerceAtLeast(matchedMarket.pipSize),
+                                    close = (c.close + delta).coerceAtLeast(matchedMarket.pipSize),
+                                )
+                            }
+                        } else {
+                            raw.candles5m
                         }
-                        val playbook = ProPlaybookEngine.evaluate(matchedMarket, shifted1m, shifted5m, overridePrice, hasBridge5s = false)
+                        val playbook = ProPlaybookEngine.evaluate(matchedMarket, shifted1m, shifted5m, effectivePrice, hasBridge5s = false)
                         val eval = Strategies30.evaluateAll(shifted1m)
                         val local = MarketAnalysisCoordinator.calculateLocalDecision(eval.votes, eval.technicals, playbook)
                         MarketAnalysisCoordinator.blendReport(
@@ -446,18 +497,22 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                             market = matchedMarket,
                             timeframe = scan.editedTimeframe,
                             userBias = snapshot.selectedUserBias,
-                            dataSourceLabel = "স্ক্রিনশট OCR (${overridePrice.formatPrice(decimals)})",
+                            dataSourceLabel = if (overridePrice > 0.0) {
+                                "স্ক্রিনশট OCR (${overridePrice.formatPrice(decimals)})"
+                            } else {
+                                "লাইভ ফিড (${effectivePrice.formatPrice(decimals)})"
+                            },
                             usedSearchFallback = false,
                             candles = shifted1m,
                             candles5m = shifted5m,
-                            currentPrice = overridePrice,
-                            medianLivePrice = overridePrice,
+                            currentPrice = effectivePrice,
+                            medianLivePrice = effectivePrice,
                             liveQuotes = listOf(
                                 LivePriceSourceQuote(
-                                    sourceName = "স্ক্রিনশট OCR প্রাইস",
-                                    price = overridePrice,
+                                    sourceName = if (overridePrice > 0.0) "স্ক্রিনশট OCR প্রাইস" else raw.sourceLabel,
+                                    price = effectivePrice,
                                     latencyMs = 1L,
-                                    isBridge = true,
+                                    isBridge = overridePrice > 0.0,
                                 ),
                             ),
                             changePct = raw.changePct,
@@ -470,15 +525,30 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     } else null
                 } else null
 
+                _uiState.update {
+                    it.copy(
+                        chartScan = it.chartScan.copy(
+                            analyzeProgressFloat = 0.76f,
+                            analyzeProgressBn = "ভিশন ও চূড়ান্ত রিপোর্ট তৈরি হচ্ছে…",
+                        ),
+                    )
+                }
+
+                val resolvedPrice = if (overridePrice > 0.0) {
+                    overridePrice
+                } else {
+                    calibratedReport?.currentPrice ?: 0.0
+                }
                 val visionReport = visionAnalyzer.analyzeChartImage(
                     context = getApplication(),
                     bitmap = bmp,
                     broker = snapshot.selectedBroker,
                     timeframe = scan.editedTimeframe,
-                    ocrData = scan.ocrData,
-                    overrideSymbol = overrideSym,
-                    overridePrice = overridePrice,
+                    ocrData = scan.ocrData.copy(matchedMarketId = matchedMarket?.id ?: scan.ocrData.matchedMarketId),
+                    overrideSymbol = overrideSym.ifBlank { matchedMarket?.symbol.orEmpty() },
+                    overridePrice = resolvedPrice,
                     decimals = decimals,
+                    visualScan = visualScan,
                     calibratedQuantReport = calibratedReport,
                 )
 
@@ -486,8 +556,10 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         chartScan = it.chartScan.copy(
                             isAnalyzing = false,
+                            analyzeProgressFloat = 1f,
                             analyzeProgressBn = "",
                             visionReport = visionReport,
+                            showFullVisionResult = true,
                         ),
                         toastMessage = "${visionReport.symbol} চার্ট বিশ্লেষণ সম্পন্ন ✓",
                     )
@@ -500,6 +572,7 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         chartScan = it.chartScan.copy(
                             isAnalyzing = false,
+                            analyzeProgressFloat = 0f,
                             analyzeProgressBn = "",
                         ),
                         toastMessage = "চার্ট বিশ্লেষণে সমস্যা হয়েছে: ${e.localizedMessage?.take(90) ?: "আবার চেষ্টা করুন"}",
