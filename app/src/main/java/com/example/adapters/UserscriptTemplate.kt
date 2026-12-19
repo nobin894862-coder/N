@@ -10,52 +10,148 @@ object UserscriptTemplate {
             .replace("\r", "")
         return """
 // ==UserScript==
-// @name         SignalPulse AI Auto Bridge
+// @name         SignalPulse AI Auto Bridge v2.1
 // @namespace    https://signalpulse.local
-// @version      1.0
-// @description  Send visible price & active chart pair from Firefox Nightly Android directly to SignalPulse AI on 127.0.0.1:8787 (no PC needed).
+// @version      2.1
+// @description  Reads live visible price accurately from high-DPI canvas/DOM charts (Quotex, IQ Option, Pocket Option, TradingView) and sends to SignalPulse AI on 127.0.0.1:$LOCAL_BRIDGE_PORT.
 // @match        *://*/*
+// @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        unsafeWindow
 // @connect      127.0.0.1
 // ==/UserScript==
 
 (function () {
   'use strict';
-  if (window.top !== window.self) return;
+  const win = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+  if (win.top !== win.self) return;
 
   const ENDPOINT = 'http://127.0.0.1:$LOCAL_BRIDGE_PORT/update';
   const TOKEN = '$safeToken';
-  const STORE_KEY = 'sp_price_selector_' + location.hostname;
-  const SYM_KEY = 'sp_sym_selector_' + location.hostname;
+  const STORE_KEY = 'sp_v21_price_sel_' + location.hostname;
+  const SYM_KEY = 'sp_v21_sym_sel_' + location.hostname;
 
+  // Automatically wipe old v1 selectors that may have latched onto payout percentages like "77%"
   let priceSelector = GM_getValue(STORE_KEY, '');
   let symSelector = GM_getValue(SYM_KEY, '');
   let lastSent = 0;
   let lastPrice = 0;
   let pickMode = '';
+  let btn = null;
 
-  const btn = document.createElement('div');
-  btn.id = 'sp-bridge-pill';
-  btn.textContent = priceSelector ? 'Pulse ●' : 'Pulse: সেট';
-  Object.assign(btn.style, {
-    position: 'fixed',
-    right: '12px',
-    bottom: '84px',
-    zIndex: '2147483647',
-    padding: '8px 12px',
-    borderRadius: '999px',
-    background: priceSelector ? '#0b2e24' : '#2e2408',
-    color: priceSelector ? '#34d399' : '#f5b700',
-    border: '1px solid ' + (priceSelector ? '#10b981' : '#f5b700'),
-    fontSize: '12px',
-    fontWeight: '700',
-    fontFamily: 'system-ui, sans-serif',
-    boxShadow: '0 4px 14px rgba(0,0,0,0.45)',
-    userSelect: 'none'
-  });
-  document.documentElement.appendChild(btn);
+  const canvasRecent = [];
+  const canvasSeenCount = new Map();
+  let latestCanvasPrice = NaN;
+  let latestCanvasPriceAt = 0;
+
+  function parsePrice(text) {
+    if (!text) return NaN;
+    const raw = String(text).trim();
+    if (!raw || raw.includes('%') || raw.includes('$') || /^\d{1,2}:\d{2}/.test(raw)) return NaN;
+    const cleaned = raw.replace(/,/g, '');
+    const exactDec = cleaned.match(/^\d{1,7}\.\d{2,6}$/);
+    if (exactDec) return parseFloat(exactDec[0]);
+    const embedded = cleaned.match(/\b\d{1,7}\.\d{2,6}\b/);
+    if (embedded) return parseFloat(embedded[0]);
+    return NaN;
+  }
+
+  function cleanSymbol(raw) {
+    return String(raw || '')
+      .replace(/\d{1,3}\s*%/g, '')
+      .replace(/\s+\d+(\.\d+)?$/g, '')
+      .replace(/[^\w\/() \-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 24);
+  }
+
+  function detectSymbol() {
+    if (symSelector) {
+      const el = document.querySelector(symSelector);
+      const cleaned = el ? cleanSymbol(el.textContent) : '';
+      if (cleaned) return cleaned;
+    }
+    const nodes = document.querySelectorAll('[class*="pair"], [class*="asset"], [class*="symbol"], button, div, span');
+    for (let i = 0; i < Math.min(nodes.length, 320); i++) {
+      const txt = nodes[i].textContent;
+      if (!txt || txt.length > 42) continue;
+      const m = txt.toUpperCase().match(/\b([A-Z]{3})\/([A-Z]{3})(\s*\(?OTC\)?)?/);
+      if (m) return m[1] + '/' + m[2] + (m[3] ? ' (OTC)' : '');
+      if (/\bGOLD\s*\(?OTC\)?/i.test(txt)) return 'GOLD (OTC)';
+    }
+    const text = (document.title + ' ' + location.pathname).toUpperCase();
+    const pair = text.match(/([A-Z]{3})[\/\-_ ]?([A-Z]{3})(\s*\(?OTC\)?)?/);
+    if (pair) return pair[1] + '/' + pair[2] + (pair[3] ? ' (OTC)' : '');
+    if (text.includes('GOLD') || text.includes('XAU')) return text.includes('OTC') ? 'GOLD (OTC)' : 'XAU/USD';
+    if (text.includes('BTC')) return 'BTC/USD';
+    return 'ACTIVE';
+  }
+
+  function installCanvasObserver() {
+    try {
+      const ctxProto = win.CanvasRenderingContext2D && win.CanvasRenderingContext2D.prototype;
+      if (!ctxProto || ctxProto.__spV21Wrapped) return;
+      const origFillText = ctxProto.fillText;
+      ctxProto.__spV21Wrapped = true;
+      ctxProto.fillText = function (text, x, y) {
+        try {
+          const canvas = this && this.canvas;
+          if (canvas && canvas.width >= 200 && canvas.height >= 120) {
+            const raw = String(text || '').trim();
+            if (raw.length >= 4 && raw.length <= 12 && !raw.includes(':') && !raw.includes('%') && !raw.includes('$')) {
+              const val = parsePrice(raw);
+              if (isFinite(val) && val > 0) {
+                // High-DPI Android fix: check BOTH CSS pixel width AND transformed physical pixel coordinate!
+                let rightSide = false;
+                try {
+                  const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : null;
+                  const cssW = (rect && rect.width > 50) ? rect.width : canvas.width;
+                  if (x >= cssW * 0.55) rightSide = true;
+                } catch (_) {}
+                try {
+                  if (!rightSide && typeof this.getTransform === 'function') {
+                    const m = this.getTransform();
+                    const devX = m.e + x * m.a;
+                    if (devX >= canvas.width * 0.55) rightSide = true;
+                  }
+                } catch (_) {}
+                if (!rightSide && x >= canvas.width * 0.55) rightSide = true;
+
+                if (rightSide) {
+                  const now = Date.now();
+                  canvasRecent.push({ val, raw, t: now });
+                  if (canvasRecent.length > 48) canvasRecent.shift();
+
+                  const count = (canvasSeenCount.get(raw) || 0) + 1;
+                  canvasSeenCount.set(raw, count);
+                  if (canvasSeenCount.size > 180) {
+                    canvasSeenCount.delete(canvasSeenCount.keys().next().value);
+                  }
+
+                  const vals = canvasRecent.map(r => r.val).sort((a, b) => a - b);
+                  const median = vals[Math.floor(vals.length / 2)] || val;
+                  const nearScale = Math.abs(val - median) / Math.max(median, 1e-6) < 0.04;
+                  // Grid axis labels end in 00/50/000 or repeat constantly; live price badge changes value!
+                  const endsRound = /(00|20|40|50|60|80|000)$/.test(raw);
+                  const isMovingTick = !endsRound || count <= 5;
+                  if (nearScale && isMovingTick) {
+                    latestCanvasPrice = val;
+                    latestCanvasPriceAt = now;
+                  }
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        return origFillText.apply(this, arguments);
+      };
+    } catch (_) {}
+  }
+
+  installCanvasObserver();
 
   function buildSelector(el) {
     if (!el || el.nodeType !== 1) return '';
@@ -74,46 +170,27 @@ object UserscriptTemplate {
     return parts.join(' > ');
   }
 
-  function parsePrice(text) {
-    if (!text) return NaN;
-    const raw = String(text).trim();
-    // Never capture payout badges (e.g. "77%", "85%"), timers ("00:32"), or dollar amounts ("$1.00")
-    if (raw.includes('%') || raw.includes('$') || /^\d{1,2}:\d{2}/.test(raw)) return NaN;
-    // Prefer decimal prices (e.g. 159.746, 1.08542, 2650.45) over tiny standalone integers like payout "77"
-    const dec = raw.replace(/,/g, '').match(/\d+\.\d{1,6}/);
-    if (dec) return parseFloat(dec[0]);
-    const whole = raw.replace(/,/g, '').match(/\b\d{4,7}\b/);
-    return whole ? parseFloat(whole[0]) : NaN;
-  }
-
-  function cleanSymbol(raw) {
-    return String(raw || '')
-      .replace(/\d{1,3}\s*%/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 24);
-  }
-
-  function detectSymbol() {
-    if (symSelector) {
-      const el = document.querySelector(symSelector);
-      const cleaned = el ? cleanSymbol(el.textContent) : '';
-      if (cleaned) return cleaned;
+  function updatePill(text, ok) {
+    if (!btn) return;
+    btn.textContent = text;
+    if (ok === true) {
+      btn.style.background = '#0b2e24';
+      btn.style.color = '#34d399';
+      btn.style.borderColor = '#10b981';
+    } else if (ok === false) {
+      btn.style.background = '#33111a';
+      btn.style.color = '#fb7185';
+      btn.style.borderColor = '#f43f5e';
     }
-    const text = (document.title + ' ' + location.pathname).toUpperCase();
-    const pair = text.match(/([A-Z]{3})[\/\-_ ]?([A-Z]{3})(\s*\(?OTC\)?)?/);
-    if (pair) return pair[1] + '/' + pair[2] + (pair[3] ? ' (OTC)' : '');
-    if (text.includes('GOLD') || text.includes('XAU')) return text.includes('OTC') ? 'GOLD (OTC)' : 'XAU/USD';
-    if (text.includes('BTC')) return 'BTC/USD';
-    return 'ACTIVE';
   }
 
   function pushPrice(symbol, price) {
     if (!isFinite(price) || price <= 0) return;
+    const cleanSym = cleanSymbol(symbol) || 'ACTIVE';
     const now = Date.now();
     lastSent = now;
     lastPrice = price;
-    btn.textContent = symbol + ' · ' + price;
+    if (btn) btn.textContent = cleanSym + ' · ' + price;
 
     GM_xmlhttpRequest({
       method: 'POST',
@@ -122,80 +199,113 @@ object UserscriptTemplate {
         'Content-Type': 'application/json',
         'X-Bridge-Token': TOKEN
       },
-      data: JSON.stringify({ symbol, price, ts: Math.floor(now / 1000) }),
-      timeout: 2000,
-      onload: () => {
-        btn.style.borderColor = '#10b981';
-        btn.style.color = '#34d399';
+      data: JSON.stringify({ symbol: cleanSym, price, ts: Math.floor(now / 1000) }),
+      timeout: 2200,
+      onload: (resp) => {
+        if (resp && resp.status >= 200 && resp.status < 300) {
+          updatePill(cleanSym + ' · ' + price, true);
+        } else {
+          updatePill('টোকেন অমিল (' + (resp ? resp.status : '?') + ')', false);
+        }
       },
       onerror: () => {
-        btn.style.borderColor = '#f43f5e';
-        btn.style.color = '#fb7185';
+        updatePill('অ্যাপ বন্ধ / ' + price, false);
       }
     });
   }
 
-  function sendTick() {
-    if (!priceSelector) return;
+  function tickLoop() {
     const now = Date.now();
-    if (now - lastSent < 750) return;
+    if (now - lastSent < 700) return;
+    if (isFinite(latestCanvasPrice) && latestCanvasPrice > 0 && (now - latestCanvasPriceAt) < 5000) {
+      if (latestCanvasPrice !== lastPrice || now - lastSent > 2500) {
+        pushPrice(detectSymbol(), latestCanvasPrice);
+      }
+      return;
+    }
+    if (!priceSelector) return;
     const el = document.querySelector(priceSelector);
     if (!el) return;
     const price = parsePrice(el.textContent);
-    if (!isFinite(price) || price <= 0 || price === lastPrice) return;
-    pushPrice(detectSymbol(), price);
+    if (!isFinite(price) || price <= 0) return;
+    if (price !== lastPrice || now - lastSent > 2500) {
+      pushPrice(detectSymbol(), price);
+    }
   }
 
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    if (!pickMode) {
-      pickMode = 'price';
-      btn.textContent = 'প্রাইসে ট্যাপ করুন';
-      btn.style.background = '#082b36';
-      btn.style.color = '#22d3ee';
-    } else {
-      pickMode = '';
-      btn.textContent = priceSelector ? 'Pulse ●' : 'Pulse: সেট';
-    }
-  });
+  function mountUi() {
+    if (!document.documentElement) return;
+    // Remove any old v1 pill so duplicate pills never confuse the user
+    const oldPill = document.getElementById('sp-bridge-pill');
+    if (oldPill) oldPill.remove();
+    if (btn) return;
+
+    btn = document.createElement('div');
+    btn.id = 'sp-bridge-pill-v2';
+    btn.textContent = 'Pulse v2.1: অটো';
+    Object.assign(btn.style, {
+      position: 'fixed',
+      right: '12px',
+      bottom: '84px',
+      zIndex: '2147483647',
+      padding: '8px 12px',
+      borderRadius: '999px',
+      background: '#2e2408',
+      color: '#f5b700',
+      border: '1px solid #f5b700',
+      fontSize: '12px',
+      fontWeight: '700',
+      fontFamily: 'system-ui, sans-serif',
+      boxShadow: '0 4px 14px rgba(0,0,0,0.45)',
+      userSelect: 'none'
+    });
+    document.documentElement.appendChild(btn);
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (isFinite(latestCanvasPrice) && latestCanvasPrice > 0) {
+        pushPrice(detectSymbol(), latestCanvasPrice);
+        return;
+      }
+      const entered = window.prompt('চার্টের লাইভ প্রাইস লিখুন (যেমন 128.610):', lastPrice > 0 ? String(lastPrice) : '');
+      const manualVal = parseFloat((entered || '').replace(/,/g, '').trim());
+      if (isFinite(manualVal) && manualVal > 0) {
+        pushPrice(detectSymbol(), manualVal);
+      } else if (!pickMode) {
+        pickMode = 'price';
+        btn.textContent = 'প্রাইস ট্যাপ করুন';
+        btn.style.background = '#082b36';
+        btn.style.color = '#22d3ee';
+        btn.style.borderColor = '#06b6d4';
+      }
+    });
+  }
 
   document.addEventListener('click', (e) => {
     if (!pickMode || e.target === btn) return;
     e.preventDefault();
     e.stopPropagation();
-    if (pickMode === 'price') {
-      const target = e.target;
-      const val = parsePrice(target.textContent);
-      if (!isFinite(val) || val <= 0) {
-        // Quotex renders live price inside <canvas> where DOM text is not selectable — offer quick entry!
-        if (target.tagName && target.tagName.toLowerCase() === 'canvas') {
-          const entered = window.prompt('Quotex চার্ট ক্যানভাস শনাক্ত হয়েছে! বর্তমান লাইভ প্রাইস লিখুন (যেমন 159.746):', '');
-          const manualVal = parseFloat((entered || '').replace(/,/g, '').trim());
-          if (isFinite(manualVal) && manualVal > 0) {
-            pickMode = '';
-            pushPrice(detectSymbol(), manualVal);
-            return;
-          }
-        }
-        btn.textContent = 'সঠিক প্রাইস নয় (% বাদ)!';
-        return;
-      }
-      priceSelector = buildSelector(target);
-      GM_setValue(STORE_KEY, priceSelector);
-      pickMode = 'sym';
-      btn.textContent = 'পেয়ার নামে ট্যাপ / স্কিপ';
-      pushPrice(detectSymbol(), val);
-    } else if (pickMode === 'sym') {
-      symSelector = buildSelector(e.target);
-      GM_setValue(SYM_KEY, symSelector);
+    const target = e.target;
+    const val = parsePrice(target.textContent);
+    if (!isFinite(val) || val <= 0) {
+      updatePill('সঠিক প্রাইস নয় (% বাদ)!', false);
       pickMode = '';
-      btn.textContent = 'Pulse ●';
-      sendTick();
+      return;
     }
+    priceSelector = buildSelector(target);
+    GM_setValue(STORE_KEY, priceSelector);
+    pickMode = '';
+    pushPrice(detectSymbol(), val);
   }, true);
 
-  setInterval(sendTick, 900);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountUi);
+  } else {
+    mountUi();
+  }
+  setTimeout(mountUi, 1200);
+  setInterval(tickLoop, 800);
 })();
         """.trimIndent()
     }

@@ -185,10 +185,16 @@ class SignalPulseViewModel(app: Application) : AndroidViewModel(app) {
         val raw = _uiState.value.localBridge.activeSymbol
         if (raw.isBlank()) return
         val norm = raw.uppercase().replace("GOLD", "XAUUSD").replace(Regex("[^A-Z0-9]"), "")
-        val match = ALL_MARKETS.firstOrNull { m ->
-            val mn = m.id.replace("_", "")
-            mn == norm || norm.startsWith(mn) || mn.startsWith(norm.replace("OTC", ""))
-        }
+        val wantsOtc = norm.contains("OTC")
+        val baseNorm = norm.replace("OTC", "")
+        val match = ALL_MARKETS.firstOrNull { it.id.replace("_", "") == norm }
+            ?: ALL_MARKETS.firstOrNull { m ->
+                m.isOtc == wantsOtc && m.id.replace("_", "").replace("OTC", "") == baseNorm
+            }
+            ?: ALL_MARKETS.firstOrNull { m ->
+                val mn = m.id.replace("_", "")
+                mn.startsWith(baseNorm) || baseNorm.startsWith(mn.replace("OTC", ""))
+            }
         if (match != null) {
             _uiState.update {
                 it.copy(

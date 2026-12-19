@@ -248,7 +248,12 @@ class LocalBridgeServer {
                             writeResponse(output, 400, "Bad Request", """{"error":"invalid_price"}""")
                             return
                         }
-                        val rawSym = json.optString("symbol", "ACTIVE").trim().ifBlank { "ACTIVE" }.take(32)
+                        val rawSym = json.optString("symbol", "ACTIVE")
+                            .replace(Regex("\\d{1,3}\\s*%"), "")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                            .ifBlank { "ACTIVE" }
+                            .take(32)
                         val tsRaw = json.optLong("ts", System.currentTimeMillis())
                         val tsMs = if (tsRaw in 1..9_999_999_999L) tsRaw * 1000L else System.currentTimeMillis()
                         recordTick(rawSym, price, tsMs)
